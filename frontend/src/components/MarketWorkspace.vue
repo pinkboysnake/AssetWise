@@ -30,11 +30,13 @@ import CandleChart from "./CandleChart.vue";
 import ClockLabel from "./ClockLabel.vue";
 import HoldingsPie from "./HoldingsPie.vue";
 import {
+  fetchHoldings,
   fetchNAS100Data,
   fetchStockData,
   fetchStockQuotes,
   fetchStocksList,
   fetchSystemStatus,
+  saveHoldings,
 } from "../api/stockService";
 
 const names = {
@@ -107,39 +109,51 @@ const holdingAssets = [
   { symbol: "USDT-USD", name: "泰达币", color: "#26a17b", unit: "USDT" },
   { symbol: "RWUSD", name: "RWUSD", color: "#4dd0e1", unit: "RWUSD" },
 ];
-let savedQuantities = {};
-let quantitiesMigrated = false;
-try {
-  const raw = localStorage.getItem("assetwise.holdings.qty");
-  if (raw !== null) {
-    savedQuantities = JSON.parse(raw);
-    quantitiesMigrated = true;
+const holdingQuantities = ref({});
+const holdingAdditions = ref({});
+let holdingsSynced = false;
+let holdingsSnapshot = "";
+let holdingsSaveTimer;
+function holdingsPayload() {
+  return JSON.stringify({
+    quantities: holdingQuantities.value,
+    additions: holdingAdditions.value,
+  });
+}
+async function saveHoldingsNow() {
+  clearTimeout(holdingsSaveTimer);
+  const payload = holdingsPayload();
+  if (!holdingsSynced || payload === holdingsSnapshot) return;
+  try {
+    await saveHoldings(JSON.parse(payload));
+    holdingsSnapshot = payload;
+  } catch (error) {
+    console.error("Error saving holdings:", error);
+    notify("持仓数据保存失败，请稍后重试");
   }
-} catch {
-  savedQuantities = {};
 }
-const holdingQuantities = ref(savedQuantities);
-watch(
-  holdingQuantities,
-  (value) =>
-    localStorage.setItem("assetwise.holdings.qty", JSON.stringify(value)),
-  { deep: true },
-);
-let savedAdditions = {};
-try {
-  savedAdditions = JSON.parse(
-    localStorage.getItem("assetwise.holdings.add") || "{}",
-  );
-} catch {
-  savedAdditions = {};
+function scheduleHoldingsSave() {
+  if (!holdingsSynced) return;
+  clearTimeout(holdingsSaveTimer);
+  holdingsSaveTimer = setTimeout(saveHoldingsNow, 600);
 }
-const holdingAdditions = ref(savedAdditions);
-watch(
-  holdingAdditions,
-  (value) =>
-    localStorage.setItem("assetwise.holdings.add", JSON.stringify(value)),
-  { deep: true },
-);
+async function loadHoldings() {
+  try {
+    const response = await fetchHoldings();
+    if (disposed) return;
+    const data = response.data || {};
+    if (data.quantities) holdingQuantities.value = data.quantities;
+    if (data.additions) holdingAdditions.value = data.additions;
+  } catch (error) {
+    console.error("Error loading holdings:", error);
+    notify("持仓数据加载失败，请检查后端服务");
+  } finally {
+    holdingsSynced = true;
+    holdingsSnapshot = holdingsPayload();
+  }
+}
+watch(holdingQuantities, scheduleHoldingsSave, { deep: true });
+watch(holdingAdditions, scheduleHoldingsSave, { deep: true });
 const holdingAddTotal = computed(() =>
   holdingAssets.reduce(
     (sum, asset) => sum + (Number(holdingAdditions.value[asset.symbol]) || 0),
@@ -171,28 +185,6 @@ async function loadHoldingPrices(force = false) {
   if (prices["RWUSD"] === undefined) prices["RWUSD"] = 1;
   holdingPrices.value = prices;
   amountDrafts.value = {};
-  if (!quantitiesMigrated) {
-    quantitiesMigrated = true;
-    try {
-      const legacy = JSON.parse(
-        localStorage.getItem("assetwise.holdings") || "{}",
-      );
-      const converted = { ...holdingQuantities.value };
-      let changed = false;
-      for (const [key, amount] of Object.entries(legacy)) {
-        const assetPrice = prices[key];
-        if (assetPrice && Number(amount) > 0) {
-          converted[key] =
-            Math.round((Number(amount) / assetPrice) * 1000000) / 1000000;
-          changed = true;
-        }
-      }
-      if (changed) holdingQuantities.value = converted;
-    } catch {
-      /* ignore */
-    }
-    localStorage.removeItem("assetwise.holdings");
-  }
 }
 const holdingItems = computed(() =>
   holdingAssets.map((asset) => {
@@ -1038,6 +1030,7 @@ watch(interval, () => {
 onMounted(() => {
   load();
   loadList();
+  loadHoldings();
   fetchSystemStatus()
     .then((response) => {
       if (!disposed) connected.value = response.status === "running";
@@ -1070,6 +1063,7 @@ onUnmounted(() => {
   requestId++;
   clearInterval(poll);
   clearTimeout(noticeTimer);
+  saveHoldingsNow();
 });
 </script>
 
@@ -1638,8 +1632,8 @@ onUnmounted(() => {
               </div>
               <p class="holdings-editor-note">
                 数量与金额均可输入、按最新价与汇率双向换算 · 加仓金额输入后按 Enter
-                加入持仓，其余不计入占比 ·                 保存在本地浏览器 · 价格与 USD/CNY
-                汇率来自 Yahoo Finance，进入本页及美股交易时段每 60 秒自动更新
+                加入持仓，其余不计入占比 · 数据自动保存到服务器（换设备可见） · 价格与
+                USD/CNY 汇率来自 Yahoo Finance，进入本页及美股交易时段每 60 秒自动更新
               </p>
             </section>
           </div>

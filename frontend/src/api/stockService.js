@@ -94,3 +94,27 @@ export async function triggerDataFetch() {
     throw error;
   }
 }
+
+// 获取持仓数据
+export async function fetchHoldings() {
+  try {
+    return await request("/api/holdings");
+  } catch (error) {
+    console.error("Error fetching holdings:", error);
+    throw error;
+  }
+}
+
+// 保存持仓数据
+export async function saveHoldings(payload) {
+  try {
+    return await request("/api/holdings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    console.error("Error saving holdings:", error);
+    throw error;
+  }
+}

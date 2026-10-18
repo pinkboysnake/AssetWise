@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 
 class StockPriceBase(BaseModel):
@@ -51,3 +51,8 @@ class StocksResponse(BaseModel):
     total: int
     stocks: list[StockPrice]
     timestamp: datetime
+
+
+class HoldingsPayload(BaseModel):
+    quantities: dict[str, Any] = {}
+    additions: dict[str, Any] = {}

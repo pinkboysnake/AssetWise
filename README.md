@@ -20,7 +20,7 @@
   - 统计定投收益、投入金额、定投天数等指标
 - **持仓分析**
   - 输入各资产持仓数量或金额，按最新价与 USD/CNY 换算为人民币
-  - 持仓金额饼图、最大持仓、加仓金额管理（数据保存在浏览器本地）
+  - 持仓金额饼图、最大持仓、加仓金额管理（数据自动保存到服务器，换设备可见）
 - **其它**
   - 自选列表（localStorage 持久化）、标的搜索
   - 深色 / 浅色主题、实时时钟
@@ -53,8 +53,9 @@ AssetWise/
 │       ├── cache.py            # Redis 缓存（内存回退）
 │       ├── database.py         # 异步数据库（SQLite / MySQL）
 │       └── routers/
-│           ├── data.py         # /api/data/*   指数与系统状态
-│           └── stocks.py       # /api/stocks/* 列表、批量行情、历史K线
+│           ├── data.py         # /api/data/*        指数与系统状态
+│           ├── stocks.py       # /api/stocks/*      列表、批量行情、历史K线
+│           └── holdings.py     # /api/holdings      持仓数据读写（跨设备持久化）
 ├── frontend/                   # Vue 3 + Vite 前端
 │   ├── src/
 │   │   ├── App.vue
@@ -141,6 +142,8 @@ docker-compose up -d
 | GET  | `/api/stocks/quotes?symbols=AAPL,MSFT&period=5d` | 批量最新行情（最多 50 个标的） |
 | GET  | `/api/stocks/{symbol}?period=1mo`            | 单标的历史 K 线数据              |
 | POST | `/api/stocks/fetch`                          | 手动触发全量数据抓取             |
+| GET  | `/api/holdings`                              | 获取持仓数据                     |
+| PUT  | `/api/holdings`                              | 保存持仓数据（覆盖式，跨设备）   |
 
 **period 支持**：`1d` `5d` `1mo` `3mo` `6mo` `1y` `2y` `3y` `5y` `10y` `ytd` `max`
 

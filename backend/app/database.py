@@ -30,6 +30,14 @@ class DailyOHLC(Base):
     volume: Mapped[int] = mapped_column(BigInteger)
 
 
+class Holding(Base):
+    __tablename__ = "holdings"
+
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    addition: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
 async def init_db():
     global engine, Session, dialect
     url = settings.database_url
@@ -122,4 +130,40 @@ async def upsert_rows(symbol: str, rows: list[dict]):
             )
         for row in rows:
             await session.execute(stmt, {"symbol": symbol, **row})
+        await session.commit()
+
+
+async def load_holdings():
+    """读取持仓数据，返回 (数量字典, 加仓金额字典)"""
+    async with Session() as session:
+        result = await session.execute(
+            text("SELECT symbol, quantity, addition FROM holdings ORDER BY symbol")
+        )
+        quantities = {}
+        additions = {}
+        for row in result.mappings().all():
+            if row["quantity"] is not None:
+                quantities[row["symbol"]] = row["quantity"]
+            if row["addition"] is not None:
+                additions[row["symbol"]] = row["addition"]
+        return quantities, additions
+
+
+async def save_holdings(quantities: dict, additions: dict):
+    """覆盖式保存持仓数据"""
+    symbols = sorted(set(quantities) | set(additions))
+    async with Session() as session:
+        await session.execute(text("DELETE FROM holdings"))
+        for symbol in symbols:
+            await session.execute(
+                text(
+                    "INSERT INTO holdings (symbol, quantity, addition) "
+                    "VALUES (:symbol, :quantity, :addition)"
+                ),
+                {
+                    "symbol": symbol,
+                    "quantity": quantities.get(symbol),
+                    "addition": additions.get(symbol),
+                },
+            )
         await session.commit()

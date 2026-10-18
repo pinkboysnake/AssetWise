@@ -93,10 +93,11 @@ async def health_check():
 
 
 # 导入路由
-from app.routers import data, stocks
+from app.routers import data, stocks, holdings
 
 app.include_router(data.router)
 app.include_router(stocks.router)
+app.include_router(holdings.router)
 
 
 if __name__ == "__main__":

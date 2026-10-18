@@ -85,8 +85,14 @@ python main.py
 ### 股票接口
 
 - `GET /api/stocks/list` - 获取NAS100成份股列表
+- `GET /api/stocks/quotes` - 批量获取多只股票最新行情
 - `GET /api/stocks/{symbol}` - 获取指定股票的历史数据
 - `POST /api/stocks/fetch` - 手动触发数据获取
+
+### 持仓接口
+
+- `GET /api/holdings` - 获取已保存的持仓数据
+- `PUT /api/holdings` - 保存持仓数据（覆盖式，跨设备可用）
 
 ## 定时任务
 
