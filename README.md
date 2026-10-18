@@ -1,47 +1,76 @@
-# 🚀 AssetWise 资产策略分析系统
+# 📈 AssetWise 资产策略分析系统
 
-一个全栈应用，用于自动获取和实时监控纳斯达克100指数及其成份股的价格数据。
+一个基于 **Vue 3 + FastAPI** 的全栈行情工作台：自动抓取纳斯达克100指数、成份股与主流加密货币行情，提供专业级 K 线图表、技术指标、定投策略回测与持仓分析。
 
-## 📋 项目概述
+## ✨ 功能特性
 
-该系统由两部分组成：
+### 行情工作台（前端）
 
-### 前端 (Vue 3 + Vite)
+- **专业 K 线图表**（lightweight-charts）
+  - 日 / 周 / 月线切换，多时间周期（1天 ~ 10年 / YTD / 全部）
+  - 十字光标、缩放、自适应、全屏、图表截图、K 线 CSV 导出
+  - 区间测量工具（点选两点查看涨跌幅）
+- **技术指标**
+  - 均线 MA(20, 60, 120)、MACD(12, 26, 9)、成交量
+  - 买卖点标记与策略区间色带叠加
+- **交易策略回测**（内置策略卡片，点击可在图上查看买卖标记）
+  - 我的策略 · 均线梯度定投（每日 100 元 ± 25× 低于/高于 MA20·60·120）
+  - MA20 / MA60 / MA120 跌破日定投、涨回停止
+  - BTC · 156 周均线倍数定投（倍数 ≤1 日投 100 元，进入顶部区停止）
+  - 统计定投收益、投入金额、定投天数等指标
+- **持仓分析**
+  - 输入各资产持仓数量或金额，按最新价与 USD/CNY 换算为人民币
+  - 持仓金额饼图、最大持仓、加仓金额管理（数据保存在浏览器本地）
+- **其它**
+  - 自选列表（localStorage 持久化）、标的搜索
+  - 深色 / 浅色主题、实时时钟
+  - 覆盖 NAS100 成份股及 BTC / ETH / SOL / DOGE / PEPE 等加密货币
 
-- 实时数据仪表盘
-- 纳斯达克100指数展示
-- 成份股列表和详细数据
-- 响应式设计
+### API 服务（后端）
 
-### 后端 (FastAPI + Python)
-
-- RESTful API服务
-- 定时自动数据获取
-- 数据缓存管理
-- CORS跨域支持
+- FastAPI 异步 RESTful 接口，GZip 压缩响应
+- **多级缓存**：Redis（默认），连接失败自动回退进程内内存缓存
+- **数据持久化**：SQLAlchemy Async + SQLite（默认）/ MySQL，行情按日 upsert
+- **上游降级**：Yahoo Finance 不可用时自动回退数据库存量数据
+- **数据校验**：OHLCV 合法性、有限数值、标的符号一致性校验
+- **定时任务**：APScheduler 每天美东 9:30（纳斯达克开盘）自动抓取全量数据
+- CORS 跨域支持，Swagger / ReDoc 交互式文档
 
 ## 📁 项目结构
 
 ```
-nas100_strategy/
-├── frontend/               # Vue 3前端应用
-│   ├── src/
-│   │   ├── api/           # API服务层
-│   │   ├── components/    # Vue组件
-│   │   ├── App.vue
-│   │   └── main.js
-│   ├── package.json
-│   └── vite.config.js
-├── backend/                # FastAPI后端应用
-│   ├── app/
-│   │   ├── main.py        # 主应用文件
-│   │   ├── config.py      # 配置文件
-│   │   ├── models.py      # 数据模型
-│   │   ├── tasks.py       # 异步任务
-│   │   └── routers/       # API路由
-│   ├── venv/              # Python虚拟环境
+AssetWise/
+├── backend/                    # FastAPI 后端
+│   ├── main.py                 # 应用入口（CORS、GZip、APScheduler 调度）
+│   ├── test_tasks.py           # 行情抓取单元测试
 │   ├── requirements.txt
-│   └── main.py
+│   ├── Dockerfile
+│   ├── .env.example
+│   └── app/
+│       ├── config.py           # 全局配置与标的列表（NAS100 + 加密货币）
+│       ├── models.py           # Pydantic 数据模型
+│       ├── tasks.py            # Yahoo 行情抓取、校验、缓存与降级逻辑
+│       ├── cache.py            # Redis 缓存（内存回退）
+│       ├── database.py         # 异步数据库（SQLite / MySQL）
+│       └── routers/
+│           ├── data.py         # /api/data/*   指数与系统状态
+│           └── stocks.py       # /api/stocks/* 列表、批量行情、历史K线
+├── frontend/                   # Vue 3 + Vite 前端
+│   ├── src/
+│   │   ├── App.vue
+│   │   ├── api/stockService.js # API 服务层（统一请求封装、超时处理）
+│   │   └── components/
+│   │       ├── MarketWorkspace.vue  # 行情工作台主界面（图表/策略/持仓/数据视图）
+│   │       ├── CandleChart.vue      # K线图表（K线、均线、MACD、量、标记）
+│   │       ├── HoldingsPie.vue      # 持仓饼图
+│   │       ├── ClockLabel.vue       # 实时时钟
+│   │       └── Dashboard.vue        # 简易仪表盘组件
+│   ├── package.json
+│   └── Dockerfile
+├── data/                       # 数据目录
+├── docker-compose.yml          # MySQL + Redis + 前后端一键编排
+├── start.bat / start.sh        # 快速启动脚本
+├── DEPLOYMENT.md               # 详细部署指南
 └── README.md
 ```
 
@@ -49,193 +78,124 @@ nas100_strategy/
 
 ### 前提条件
 
-- Node.js 16+
-- Python 3.8+
-- npm 或 yarn
+- Python 3.10+
+- Node.js 20+
+- （可选）Redis / MySQL，未安装时自动回退内存缓存与 SQLite
 
-### 后端设置
+### 方式一：一键启动脚本
 
-1. **进入后端目录**
+```bash
+# Windows
+start.bat
+
+# Linux / Mac
+chmod +x start.sh && ./start.sh
+```
+
+### 方式二：手动启动
+
+**后端：**
 
 ```bash
 cd backend
-```
-
-2. **创建虚拟环境**
-
-```bash
 python -m venv venv
-```
-
-3. **激活虚拟环境**
-
-- Windows:
-
-```bash
-.\venv\Scripts\activate
-```
-
-- Linux/Mac:
-
-```bash
-source venv/bin/activate
-```
-
-4. **安装依赖**
-
-```bash
+.\venv\Scripts\activate        # Windows
+source venv/bin/activate       # Linux/Mac
 pip install -r requirements.txt
+python main.py                 # http://localhost:8000
 ```
 
-5. **启动后端服务**
-
-```bash
-python main.py
-```
-
-服务器将在 `http://localhost:8000` 运行
-
-### 前端设置
-
-在新的终端窗口中：
-
-1. **进入前端目录**
+**前端（新终端）：**
 
 ```bash
 cd frontend
-```
-
-2. **安装依赖**
-
-```bash
 npm install
+npm run dev                    # http://localhost:5173
 ```
 
-3. **启动开发服务器**
+### 方式三：Docker Compose
 
 ```bash
-npm run dev
+docker-compose up -d
 ```
 
-应用将在 `http://localhost:5173` 打开
+启动 MySQL(3306)、Redis(6379)、后端(8000)、前端(5173) 四个服务。
 
-## 🔗 API文档
+## 🌐 访问地址
 
-启动后端后，访问以下地址查看API文档：
+| 服务     | 地址                         |
+| -------- | ---------------------------- |
+| 前端应用 | http://localhost:5173        |
+| 后端 API | http://localhost:8000        |
+| API 文档 | http://localhost:8000/docs   |
+| ReDoc    | http://localhost:8000/redoc  |
+| 健康检查 | http://localhost:8000/health |
 
-- Swagger UI: http://localhost:8000/docs
-- ReDoc: http://localhost:8000/redoc
+## 🔗 API 端点
 
-### 主要API端点
+| 方法 | 端点                                         | 描述                             |
+| ---- | -------------------------------------------- | -------------------------------- |
+| GET  | `/api/data/nas100`                           | 最新 NAS100 指数行情             |
+| GET  | `/api/data/status`                           | 系统运行状态                     |
+| GET  | `/api/stocks/list`                           | 标的列表（成份股 + 加密货币）    |
+| GET  | `/api/stocks/quotes?symbols=AAPL,MSFT&period=5d` | 批量最新行情（最多 50 个标的） |
+| GET  | `/api/stocks/{symbol}?period=1mo`            | 单标的历史 K 线数据              |
+| POST | `/api/stocks/fetch`                          | 手动触发全量数据抓取             |
 
-| 方法 | 端点                   | 描述               |
-| ---- | ---------------------- | ------------------ |
-| GET  | `/api/data/nas100`     | 获取最新NAS100数据 |
-| GET  | `/api/data/status`     | 获取系统状态       |
-| GET  | `/api/stocks/list`     | 获取成份股列表     |
-| GET  | `/api/stocks/{symbol}` | 获取股票历史数据   |
-| POST | `/api/stocks/fetch`    | 手动触发数据获取   |
+**period 支持**：`1d` `5d` `1mo` `3mo` `6mo` `1y` `2y` `3y` `5y` `10y` `ytd` `max`
 
-## ⏰ 定时任务
+## ⚙️ 配置
 
-系统内置定时任务：
+### 后端 `backend/.env`（参考 `.env.example`）
 
-- **执行时间**: 每天美国东部时间 9:30 AM（纳斯达克开盘）
-- **任务**: 自动获取纳斯达克100指数和成份股最新数据
-
-## 🛠️ 技术栈
-
-### 前端
-
-- Vue 3 - 渐进式JavaScript框架
-- Vite - 下一代前端构建工具
-- Fetch API - 数据请求
-
-### 后端
-
-- FastAPI - 现代化Python Web框架
-- Uvicorn - ASGI服务器
-- APScheduler - 定时任务调度
-- yfinance - Yahoo Finance数据获取
-- Pydantic - 数据验证
-
-## 📊 数据源
-
-所有股票和指数数据来自 [Yahoo Finance](https://finance.yahoo.com/)
-
-## 🔧 配置
-
-### 后端配置
-
-编辑 `backend/.env` 文件：
-
-```
+```env
 APP_NAME="AssetWise"
 DEBUG=True
+DATABASE_URL="sqlite+aiosqlite:///./nas100.db"   # MySQL: mysql+aiomysql://user:pass@host:3306/db
+REDIS_URL="redis://localhost:6379/0"
+REDIS_TTL_SHORT=300     # 短周期缓存秒数（1d/5d/1mo）
+REDIS_TTL_LONG=21600    # 长周期缓存秒数（3mo+）
 API_HOST="0.0.0.0"
 API_PORT=8000
 FRONTEND_URL="http://localhost:5173"
 NAS100_SYMBOL="^NDX"
 ```
 
-### 前端配置
+### 前端 `frontend/.env`
 
-编辑 `frontend/.env` 文件：
-
-```
+```env
 VITE_API_URL=http://localhost:8000
 ```
 
-## 📈 功能特性
+## ⏰ 定时任务与缓存策略
 
-- ✅ 实时数据展示
-- ✅ 定时自动获取
-- ✅ 股票搜索过滤
-- ✅ 多时间周期数据查询
-- ✅ 响应式设计
-- ✅ RESTful API
-- ✅ 完整的错误处理
-- ✅ CORS跨域支持
+- **定时任务**：每天美东时间 9:30 AM 自动抓取指数 + 全部成份股最新数据
+- **缓存 TTL**：盘中（美东 9:30–16:00）短 TTL 60 秒；非盘中短周期 300 秒、长周期 6 小时
+- **降级链路**：Redis 缓存 → 数据库存量数据 → Yahoo Finance 实时抓取（失败自动回退 DB）
 
-## 🚧 待开发功能
+## 🧪 测试
 
-- [ ] 数据库持久化
-- [ ] 数据分析和统计
-- [ ] 图表展示
-- [ ] 用户认证系统
-- [ ] 数据导出功能
-- [ ] 深色模式
-- [ ] 国际化支持
-- [ ] WebSocket实时推送
+```bash
+cd backend
+python -m unittest test_tasks
+```
 
-## 🐛 故障排除
+## 🛠️ 技术栈
 
-### 前后端无法连接
+| 层     | 技术                                                                      |
+| ------ | ------------------------------------------------------------------------- |
+| 前端   | Vue 3（组合式 API）、Vite、lightweight-charts、lucide-vue-next            |
+| 后端   | FastAPI、Uvicorn、httpx（异步）、APScheduler                              |
+| 存储   | SQLAlchemy Async + SQLite / MySQL、Redis 缓存（内存回退）                 |
+| 数据源 | [Yahoo Finance](https://finance.yahoo.com/) Chart API                     |
+| 部署   | Docker / Docker Compose                                                   |
 
-- 检查后端服务是否运行在 http://localhost:8000
-- 检查前端 `.env` 文件中的 `VITE_API_URL` 配置
-- 检查浏览器控制台是否有CORS错误
+## 📚 相关文档
 
-### 数据无法获取
-
-- 检查网络连接
-- 检查 yfinance 是否正确安装
-- 查看后端日志是否有错误信息
-
-### 定时任务未执行
-
-- 检查后端是否正常运行
-- 检查系统时区设置
-- 查看后端日志获取详细信息
+- [DEPLOYMENT.md](./DEPLOYMENT.md) — 详细部署和配置指南
+- [backend/README.md](./backend/README.md) — 后端说明
+- [frontend/README.md](./frontend/README.md) — 前端说明
 
 ## 📝 许可证
 
 MIT License
-
-## 👨‍💻 开发者
-
-Created with ❤️ for stock market data enthusiasts
-
-## 📧 反馈和支持
-
-如有问题或建议，欢迎提交Issue或Pull Request。
