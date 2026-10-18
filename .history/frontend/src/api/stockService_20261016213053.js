@@ -1,0 +1,84 @@
+/**
+ * 股票数据API服务
+ */
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+
+async function request(path, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      signal: controller.signal,
+    });
+    const result = await response.json();
+    if (!response.ok || result.status === "error") {
+      throw new Error(
+        result.detail || result.message || `请求失败 (${response.status})`,
+      );
+    }
+    return result;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error("请求超时，请稍后重试");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// 获取最新的纳斯达克100数据
+export async function fetchNAS100Data() {
+  try {
+    return await request("/api/data/nas100");
+  } catch (error) {
+    console.error("Error fetching NAS100 data:", error);
+    throw error;
+  }
+}
+
+// 获取系统状态
+export async function fetchSystemStatus() {
+  try {
+    return await request("/api/data/status");
+  } catch (error) {
+    console.error("Error fetching system status:", error);
+    throw error;
+  }
+}
+
+// 获取纳斯达克100成份股列表
+export async function fetchStocksList() {
+  try {
+    return await request("/api/stocks/list");
+  } catch (error) {
+    console.error("Error fetching stocks list:", error);
+    throw error;
+  }
+}
+
+// 获取单只股票数据
+export async function fetchStockData(symbol, period = "1mo") {
+  try {
+    return await request(
+      `/api/stocks/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`,
+    );
+  } catch (error) {
+    console.error(`Error fetching data for ${symbol}:`, error);
+    throw error;
+  }
+}
+
+// 手动触发数据获取
+export async function triggerDataFetch() {
+  try {
+    return await request("/api/stocks/fetch", {
+      method: "POST",
+    });
+  } catch (error) {
+    console.error("Error triggering data fetch:", error);
+    throw error;
+  }
+}

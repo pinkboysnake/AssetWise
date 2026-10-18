@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  # 后端 FastAPI 应用
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nas100-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DEBUG=True
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - FRONTEND_URL=http://localhost:5173
+    volumes:
+      - ./backend:/app
+    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    networks:
+      - nas100-network
+
+  # 前端 Vue 应用
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nas100-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    command: npm run dev -- --host
+    depends_on:
+      - backend
+    networks:
+      - nas100-network
+
+networks:
+  nas100-network:
+    driver: bridge
+
+# 使用说明:
+# 启动: docker-compose up
+# 停止: docker-compose down
+# 查看日志: docker-compose logs -f

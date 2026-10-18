@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # MySQL 数据库（行情持久化）
+  mysql:
+    image: mysql:8.0
+    container_name: nas100-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: nas100
+      MYSQL_USER: nas100
+      MYSQL_PASSWORD: nas100
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    networks:
+      - nas100-network
+
+  # Redis 缓存
+  redis:
+    image: redis:7-alpine
+    container_name: nas100-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      - nas100-network
+
+  # 后端 FastAPI 应用
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nas100-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DEBUG=True
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - FRONTEND_URL=http://localhost:5173
+      - DATABASE_URL=mysql+aiomysql://nas100:nas100@mysql:3306/nas100
+      - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - ./backend:/app
+    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    depends_on:
+      - mysql
+      - redis
+    networks:
+      - nas100-network
+
+  # 前端 Vue 应用
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nas100-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    command: npm run dev -- --host
+    depends_on:
+      - backend
+    networks:
+      - nas100-network
+
+networks:
+  nas100-network:
+    driver: bridge
+
+volumes:
+  mysql-data:
+
+# 使用说明:
+# 启动: docker-compose up
+# 停止: docker-compose down
+# 查看日志: docker-compose logs -f

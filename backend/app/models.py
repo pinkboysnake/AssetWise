@@ -1,0 +1,53 @@
+from pydantic import BaseModel
+from datetime import datetime
+from typing import Optional
+
+
+class StockPriceBase(BaseModel):
+    symbol: str
+    price: float
+    high: float
+    low: float
+    open: float
+    close: float
+    volume: int
+
+
+class StockPrice(StockPriceBase):
+    id: Optional[int] = None
+    timestamp: datetime
+    
+    class Config:
+        from_attributes = True
+
+
+class NAS100Index(BaseModel):
+    value: float
+    change: float
+    change_percent: float
+    timestamp: datetime
+    
+    class Config:
+        from_attributes = True
+
+
+class DailyData(BaseModel):
+    date: datetime
+    nas100_value: float
+    stocks_data: list[StockPrice]
+    
+    class Config:
+        from_attributes = True
+
+
+class DataResponse(BaseModel):
+    status: str
+    message: str
+    data: Optional[dict] = None
+    timestamp: datetime
+
+
+class StocksResponse(BaseModel):
+    total: int
+    stocks: list[StockPrice]
+    timestamp: datetime

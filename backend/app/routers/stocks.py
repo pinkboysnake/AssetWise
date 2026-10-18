@@ -1,0 +1,108 @@
+from fastapi import APIRouter, Query
+from datetime import datetime
+from app.tasks import get_quotes_batch, get_stock_data
+from app.config import settings
+from app.models import StocksResponse, DataResponse
+
+router = APIRouter(
+    prefix="/api/stocks",
+    tags=["stocks"]
+)
+
+
+@router.get("/list")
+async def get_stocks_list():
+    """
+    获取纳斯达克100成份股列表
+    """
+    return {
+        "total": len(settings.nas100_stocks),
+        "stocks": settings.nas100_stocks,
+        "timestamp": datetime.now().isoformat()
+    }
+
+
+@router.get("/quotes")
+async def get_stock_quotes(
+    symbols: str = Query(..., description="逗号分隔的股票代码，例如: AAPL,MSFT,NVDA"),
+    period: str = Query("5d", description="时间周期，用于计算涨跌幅"),
+):
+    """
+    批量获取多只股票的最新行情（一次请求替代多次单独请求）
+    """
+    symbol_list = [s.strip().upper() for s in symbols.split(",") if s.strip()][:50]
+    if not symbol_list:
+        return {"status": "error", "message": "未提供有效的股票代码"}
+    quotes = await get_quotes_batch(symbol_list, period)
+    result = {}
+    for symbol, rows in quotes.items():
+        last = rows[-1]
+        previous = rows[-2] if len(rows) > 1 else None
+        result[symbol] = {
+            **last,
+            "change": last["close"] - previous["close"] if previous else None,
+            "percent": (last["close"] / previous["close"] - 1) * 100 if previous and previous["close"] else None,
+        }
+    return {
+        "status": "success",
+        "total": len(result),
+        "quotes": result,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+
+@router.get("/{symbol}", response_model=DataResponse)
+async def get_stock(
+    symbol: str,
+    period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, ytd, max")
+):
+    """
+    获取指定股票的历史数据
+    
+    参数:
+    - symbol: 股票代码 (例如: AAPL)
+    - period: 时间周期 (默认: 1mo)
+    """
+    try:
+        data = await get_stock_data(symbol.upper(), period)
+        if data:
+            return DataResponse(
+                status="success",
+                message=f"获取 {symbol} 数据成功",
+                data={
+                    "symbol": symbol.upper(),
+                    "period": period,
+                    "data": data,
+                    "count": len(data)
+                },
+                timestamp=datetime.now()
+            )
+        else:
+            return DataResponse(
+                status="error",
+                message=f"无法获取 {symbol} 数据",
+                timestamp=datetime.now()
+            )
+    except Exception as e:
+        return DataResponse(
+            status="error",
+            message=str(e),
+            timestamp=datetime.now()
+        )
+
+
+@router.post("/fetch")
+async def fetch_stocks():
+    """
+    手动触发纳斯达克100成份股数据获取
+    """
+    try:
+        from app.tasks import fetch_nas100_data_task
+        result = await fetch_nas100_data_task()
+        return result
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": str(e),
+            "timestamp": datetime.now().isoformat()
+        }
