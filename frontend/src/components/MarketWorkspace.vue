@@ -137,19 +137,73 @@ function scheduleHoldingsSave() {
   clearTimeout(holdingsSaveTimer);
   holdingsSaveTimer = setTimeout(saveHoldingsNow, 600);
 }
+function readLegacy(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key) || "null") || {};
+  } catch {
+    return {};
+  }
+}
+function migrateLegacyHoldings() {
+  const quantities = readLegacy("assetwise.holdings.qty");
+  const additions = readLegacy("assetwise.holdings.add");
+  const serverEmpty =
+    !Object.keys(holdingQuantities.value).length &&
+    !Object.keys(holdingAdditions.value).length;
+  if (serverEmpty) {
+    const hasData =
+      Object.values(quantities).some((value) => Number(value) > 0) ||
+      Object.values(additions).some((value) => Number(value) > 0);
+    if (hasData) {
+      holdingQuantities.value = quantities;
+      holdingAdditions.value = additions;
+      notify("已将本地持仓数据迁移到服务器");
+    }
+  }
+  localStorage.removeItem("assetwise.holdings.qty");
+  localStorage.removeItem("assetwise.holdings.add");
+}
+function migrateLegacyAmounts(prices) {
+  const legacy = readLegacy("assetwise.holdings");
+  if (!Object.keys(legacy).length) return;
+  localStorage.removeItem("assetwise.holdings");
+  if (Object.keys(holdingQuantities.value).length) return;
+  const converted = {};
+  for (const [symbol, amount] of Object.entries(legacy)) {
+    const assetPrice = prices[symbol];
+    if (assetPrice && Number(amount) > 0) {
+      converted[symbol] =
+        Math.round((Number(amount) / assetPrice) * 1000000) / 1000000;
+    }
+  }
+  if (Object.keys(converted).length) {
+    holdingQuantities.value = converted;
+    notify("已将本地持仓数据迁移到服务器");
+  }
+}
 async function loadHoldings() {
+  let loaded = false;
   try {
     const response = await fetchHoldings();
     if (disposed) return;
     const data = response.data || {};
     if (data.quantities) holdingQuantities.value = data.quantities;
     if (data.additions) holdingAdditions.value = data.additions;
+    loaded = true;
   } catch (error) {
     console.error("Error loading holdings:", error);
     notify("持仓数据加载失败，请检查后端服务");
   } finally {
     holdingsSynced = true;
-    holdingsSnapshot = holdingsPayload();
+    if (loaded) {
+      holdingsSnapshot = holdingsPayload();
+      migrateLegacyHoldings();
+      if (Object.keys(holdingPrices.value).length) {
+        migrateLegacyAmounts(holdingPrices.value);
+      }
+    } else {
+      holdingsSnapshot = holdingsPayload();
+    }
   }
 }
 watch(holdingQuantities, scheduleHoldingsSave, { deep: true });
@@ -185,6 +239,7 @@ async function loadHoldingPrices(force = false) {
   if (prices["RWUSD"] === undefined) prices["RWUSD"] = 1;
   holdingPrices.value = prices;
   amountDrafts.value = {};
+  if (holdingsSynced) migrateLegacyAmounts(prices);
 }
 const holdingItems = computed(() =>
   holdingAssets.map((asset) => {
