@@ -19,6 +19,14 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     
+    # JWT 认证配置
+    jwt_secret: str = "assetwise-secret-key-change-in-production"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 1440  # 令牌有效期（分钟），默认 24 小时
+    
+    # 登录验证码配置
+    captcha_ttl_seconds: int = 300  # 验证码有效期（秒），Redis 缓存
+    
     # 前端URL
     frontend_url: str = "http://localhost:5173"
     

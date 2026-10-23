@@ -30,6 +30,9 @@ class MemoryCache:
             for k in expired:
                 self._store.pop(k, None)
 
+    async def delete(self, key):
+        self._store.pop(key, None)
+
 
 class RedisCache:
     """Redis 缓存，连接失败时回退到内存缓存"""
@@ -83,6 +86,17 @@ class RedisCache:
                 self._client = None
                 self.available = False
         await self._fallback.set(key, value, ttl)
+
+    async def delete(self, key):
+        if self._client:
+            try:
+                await self._client.delete(key)
+                return
+            except Exception as exc:
+                logger.warning("Redis 删除失败，回退内存缓存: %s", exc)
+                self._client = None
+                self.available = False
+        await self._fallback.delete(key)
 
 
 cache = RedisCache(settings.redis_url)

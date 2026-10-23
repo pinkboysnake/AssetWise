@@ -29,7 +29,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .connection { color: var(--muted); display: flex; gap: 7px; align-items: center; font-size: 11px; }
 .connection i, .status-bar i { display: inline-block; height: 5px; width: 5px; border-radius: 50%; background: var(--muted); }
 .connection i.online, .status-bar i.online { background: var(--green); box-shadow: 0 0 0 3px #26a69a12; }
-.avatar { width: 27px; height: 27px; display: grid; place-items: center; background: #36476b; color: #c4d5ff; border-radius: 50%; font-size: 11px; }
+.avatar { width: 27px; height: 27px; display: grid; place-items: center; background: #36476b; color: #c4d5ff; border-radius: 50%; font-size: 11px; cursor: pointer; }
+.avatar:hover { filter: brightness(1.2); }
 .icon-button { width: 32px; height: 32px; flex-shrink: 0; display: inline-flex; justify-content: center; align-items: center; padding: 0; border-radius: 4px; color: var(--muted); }
 .icon-button:hover, .tool-button:hover { color: var(--text); background: var(--hover); }
 .chart-toolbar { height: 40px; min-height: 40px; display: flex; align-items: center; gap: 7px; padding: 0 13px; border-bottom: 1px solid var(--border); }
@@ -187,7 +188,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .holdings-pie-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 22px; min-height: 280px; }
 .holdings-pie-summary { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 10px; }
 .holdings-editor { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; padding: 14px 16px; gap: 2px; overflow: auto; }
-.holdings-editor-head, .holdings-editor-row { display: grid; grid-template-columns: minmax(130px, 1.2fr) minmax(110px, 1fr) 100px 160px 150px 62px; gap: 10px; align-items: center; }
+.holdings-editor-head, .holdings-editor-row { display: grid; grid-template-columns: minmax(130px, 1.2fr) minmax(110px, 1fr) 100px 96px 160px 150px 62px; gap: 10px; align-items: center; }
 .holdings-editor-head { color: var(--muted); font-size: 9px; padding-bottom: 9px; border-bottom: 1px solid var(--border); }
 .holdings-editor-head span:not(:first-child) { text-align: right; }
 .holdings-editor-row { padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 11px; }
@@ -201,6 +202,13 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .qty-cell input::-webkit-outer-spin-button, .qty-cell input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .qty-cell span { color: var(--muted); font-size: 9px; white-space: nowrap; }
 .price-cell, .pct-cell { color: var(--muted); font: 10px 'IBM Plex Mono', monospace; text-align: right; }
+.day-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font: 10px 'IBM Plex Mono', monospace; text-align: right; }
+.day-cell b { font-weight: 500; }
+.day-cell small { font-size: 9px; color: var(--muted); }
+.day-cell.positive small, .day-cell.negative small { color: inherit; opacity: 0.75; }
+.day-cell:not(.positive):not(.negative) { color: var(--muted); }
+.holdings-editor-total.day-total { border-top: none; margin-top: 0; padding: 3px 0 4px; }
+.holdings-editor-total.day-total strong { font-size: 13px; }
 .qty-cell input:disabled { opacity: 0.45; cursor: not-allowed; }
 .holdings-editor-total { display: flex; align-items: center; justify-content: space-between; padding: 13px 0 4px; border-top: 1px solid var(--border); margin-top: 10px; }
 .holdings-editor-total.add-total { border-top: none; margin-top: 0; padding: 3px 0 4px; }
@@ -211,7 +219,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 @media (max-width: 1050px) {
 	.holdings-layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
 	.holdings-pie-card { min-height: 240px; }
-	.holdings-editor-head, .holdings-editor-row { grid-template-columns: minmax(110px, 1.2fr) minmax(90px, 1fr) 85px 135px 125px 55px; }
+	.holdings-editor-head, .holdings-editor-row { grid-template-columns: minmax(110px, 1.2fr) minmax(90px, 1fr) 85px 82px 135px 125px 55px; }
 }
 .signal-row { display: flex; align-items: center; gap: 10px; padding: 7px 2px; border-bottom: 1px solid var(--border); font: 11px 'IBM Plex Mono', monospace; }
 .signal-row b { font-weight: 500; }

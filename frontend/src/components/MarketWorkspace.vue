@@ -38,6 +38,7 @@ import {
   fetchSystemStatus,
   saveHoldings,
 } from "../api/stockService";
+import { getStoredUser, logout } from "../api/authService";
 
 const names = {
   "^NDX": "纳斯达克100指数",
@@ -215,7 +216,9 @@ const holdingAddTotal = computed(() =>
   ),
 );
 const holdingPrices = ref({});
+const holdingPrevPrices = ref({});
 const holdingFx = ref(0);
+const holdingPrevFx = ref(0);
 let holdingsLoaded = false;
 async function loadHoldingPrices(force = false) {
   if (holdingsLoaded && !force) return;
@@ -230,14 +233,23 @@ async function loadHoldingPrices(force = false) {
   );
   if (disposed) return;
   const prices = { ...holdingPrices.value };
+  const prevPrices = { ...holdingPrevPrices.value };
   for (const { symbol, rows } of results) {
     if (!rows.length) continue;
     const close = rows.at(-1).close;
-    if (symbol === "CNY=X") holdingFx.value = close;
-    else prices[symbol] = close;
+    const prevClose = rows.length > 1 ? rows.at(-2).close : close;
+    if (symbol === "CNY=X") {
+      holdingFx.value = close;
+      holdingPrevFx.value = prevClose;
+    } else {
+      prices[symbol] = close;
+      prevPrices[symbol] = prevClose;
+    }
   }
   if (prices["RWUSD"] === undefined) prices["RWUSD"] = 1;
+  if (prevPrices["RWUSD"] === undefined) prevPrices["RWUSD"] = 1;
   holdingPrices.value = prices;
+  holdingPrevPrices.value = prevPrices;
   amountDrafts.value = {};
   if (holdingsSynced) migrateLegacyAmounts(prices);
 }
@@ -245,9 +257,25 @@ const holdingItems = computed(() =>
   holdingAssets.map((asset) => {
     const quantity = Number(holdingQuantities.value[asset.symbol]) || 0;
     const priceUsd = holdingPrices.value[asset.symbol] || 0;
+    const prevPriceUsd = holdingPrevPrices.value[asset.symbol] ?? priceUsd;
     const price = holdingFx.value ? priceUsd * holdingFx.value : 0;
+    const prevPrice = holdingPrevFx.value
+      ? prevPriceUsd * holdingPrevFx.value
+      : price;
     const amount = price ? quantity * price : 0;
-    return { ...asset, amount, quantity, price, value: amount };
+    const prevAmount = prevPrice ? quantity * prevPrice : 0;
+    const dayPnl = prevAmount ? amount - prevAmount : 0;
+    const dayPct = prevAmount ? (dayPnl / prevAmount) * 100 : 0;
+    return {
+      ...asset,
+      amount,
+      quantity,
+      price,
+      prevPrice,
+      dayPnl,
+      dayPct,
+      value: amount,
+    };
   }),
 );
 const amountDrafts = ref({});
@@ -295,6 +323,33 @@ const holdingTopAsset = computed(() =>
   [...holdingPieItems.value]
     .filter((item) => item.value > 0)
     .sort((left, right) => right.value - left.value)[0] || null,
+);
+const holdingDayPnl = computed(() =>
+  holdingItems.value.reduce((sum, item) => sum + (item.dayPnl || 0), 0),
+);
+const holdingPrevTotal = computed(() =>
+  holdingItems.value.reduce(
+    (sum, item) =>
+      sum + (item.prevPrice ? item.quantity * item.prevPrice : 0),
+    0,
+  ),
+);
+const holdingDayPct = computed(() =>
+  holdingPrevTotal.value
+    ? (holdingDayPnl.value / holdingPrevTotal.value) * 100
+    : 0,
+);
+const hasHoldingDayChange = computed(() => holdingPrevTotal.value > 0);
+const signedPct = (value) =>
+  Number.isFinite(value)
+    ? `${value > 0 ? "+" : ""}${number(value, 2)}%`
+    : "—";
+const holdingDayClass = computed(() =>
+  holdingDayPnl.value > 0
+    ? "positive"
+    : holdingDayPnl.value < 0
+      ? "negative"
+      : "",
 );
 const quotes = ref({});
 const hovered = ref(null);
@@ -1169,7 +1224,13 @@ onUnmounted(() => {
             v-else
             :size="18"
           /></button
-        ><span class="avatar">A</span>
+        ><button
+          class="avatar"
+          :title="`${getStoredUser() || 'A'}（点击退出登录）`"
+          aria-label="退出登录"
+          @click="logout"
+          >{{ (getStoredUser() || "A").charAt(0).toUpperCase() }}</button
+        >
       </div>
     </header>
 
@@ -1615,14 +1676,20 @@ onUnmounted(() => {
                   ><span class="positive"
                     >{{ holdingTopAsset.percent.toFixed(1) }}%</span
                   ></template
+                ><template v-if="hasHoldingDayChange"
+                  ><span>今日盈亏</span
+                  ><span :class="holdingDayClass"
+                    >{{ signed(holdingDayPnl) }} 元
+                    ({{ signedPct(holdingDayPct) }})</span
+                  ></template
                 >
               </div>
             </section>
             <section class="holdings-editor">
               <div class="holdings-editor-head">
                 <span>资产</span><span>持仓数量</span><span>最新价（人民币）</span
-                ><span>持仓金额（人民币）</span><span>加仓金额（人民币）</span
-                ><span>占比</span>
+                ><span>今日涨跌</span><span>持仓金额（人民币）</span
+                ><span>加仓金额（人民币）</span><span>占比</span>
               </div>
               <div
                 v-for="item in holdingPieItems"
@@ -1648,6 +1715,22 @@ onUnmounted(() => {
                 <span class="price-cell">{{
                   item.price ? price(item.price) : "—"
                 }}</span>
+                <span
+                  class="day-cell"
+                  :class="
+                    item.dayPnl > 0
+                      ? 'positive'
+                      : item.dayPnl < 0
+                        ? 'negative'
+                        : ''
+                  "
+                >
+                  <template v-if="item.prevPrice">
+                    <b>{{ signedPct(item.dayPct) }}</b
+                    ><small>{{ signed(item.dayPnl) }} 元</small>
+                  </template>
+                  <template v-else>—</template>
+                </span>
                 <label class="qty-cell"
                   ><input
                     type="number"
@@ -1685,10 +1768,20 @@ onUnmounted(() => {
                 <span>合计加仓金额</span
                 ><strong>{{ number(holdingAddTotal) }} 元（人民币）</strong>
               </div>
+              <div class="holdings-editor-total day-total">
+                <span>今日持仓盈亏</span
+                ><strong
+                  v-if="hasHoldingDayChange"
+                  :class="holdingDayClass"
+                  >{{ signed(holdingDayPnl) }} 元
+                  ({{ signedPct(holdingDayPct) }})</strong
+                ><strong v-else>—</strong>
+              </div>
               <p class="holdings-editor-note">
                 数量与金额均可输入、按最新价与汇率双向换算 · 加仓金额输入后按 Enter
-                加入持仓，其余不计入占比 · 数据自动保存到服务器（换设备可见） · 价格与
-                USD/CNY 汇率来自 Yahoo Finance，进入本页及美股交易时段每 60 秒自动更新
+                加入持仓，其余不计入占比 · 今日涨跌按最新收盘价与上一交易日收盘价计算（含汇率变动）·
+                数据自动保存到服务器（换设备可见） · 价格与 USD/CNY 汇率来自 Yahoo
+                Finance，进入本页及美股交易时段每 60 秒自动更新
               </p>
             </section>
           </div>

@@ -1,0 +1,432 @@
+<script setup>
+import { onMounted, ref } from "vue";
+import {
+  Activity,
+  KeyRound,
+  LogIn,
+  Lock,
+  ShieldCheck,
+  User,
+  UserPlus,
+} from "lucide-vue-next";
+import {
+  fetchCaptcha,
+  login,
+  register,
+  saveSession,
+} from "../api/authService";
+
+const emit = defineEmits(["logged-in"]);
+
+const mode = ref("login");
+const username = ref("");
+const password = ref("");
+const confirmPassword = ref("");
+const captchaCode = ref("");
+const captchaImage = ref("");
+const captchaId = ref("");
+const captchaLoading = ref(false);
+const loading = ref(false);
+const error = ref("");
+
+async function refreshCaptcha() {
+  captchaLoading.value = true;
+  try {
+    const result = await fetchCaptcha();
+    captchaImage.value = result.data.image;
+    captchaId.value = result.data.captcha_id;
+  } catch (e) {
+    error.value = e.message || "验证码加载失败，请稍后重试";
+  } finally {
+    captchaLoading.value = false;
+  }
+}
+
+function switchMode(next) {
+  if (next === mode.value) return;
+  mode.value = next;
+  error.value = "";
+  password.value = "";
+  confirmPassword.value = "";
+  captchaCode.value = "";
+  refreshCaptcha();
+}
+
+function validate() {
+  if (!username.value.trim() || !password.value || !captchaCode.value.trim()) {
+    error.value = "请填写用户名、密码和验证码";
+    return false;
+  }
+  if (mode.value === "register") {
+    if (password.value.length < 6) {
+      error.value = "密码长度至少 6 位";
+      return false;
+    }
+    if (password.value !== confirmPassword.value) {
+      error.value = "两次输入的密码不一致";
+      return false;
+    }
+  }
+  return true;
+}
+
+async function submit() {
+  if (!validate()) return;
+  loading.value = true;
+  error.value = "";
+  const captchaIdValue = captchaId.value;
+  try {
+    const call = mode.value === "register" ? register : login;
+    const result = await call(
+      username.value.trim(),
+      password.value,
+      captchaIdValue,
+      captchaCode.value.trim(),
+    );
+    saveSession(result.data.access_token, result.data.username);
+    emit("logged-in");
+  } catch (e) {
+    error.value = e.message || "操作失败，请稍后重试";
+    captchaCode.value = "";
+    refreshCaptcha();
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(refreshCaptcha);
+</script>
+
+<template>
+  <div class="login-page">
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="login-brand-mark"><Activity :size="24" /></span>
+        <div>
+          <strong>Asset<em>Wise</em></strong>
+          <p>资产策略分析系统</p>
+        </div>
+      </div>
+
+      <div class="login-tabs" role="tablist">
+        <button
+          :class="{ active: mode === 'login' }"
+          role="tab"
+          :aria-selected="mode === 'login'"
+          @click="switchMode('login')"
+        >
+          <LogIn :size="14" />登录
+        </button>
+        <button
+          :class="{ active: mode === 'register' }"
+          role="tab"
+          :aria-selected="mode === 'register'"
+          @click="switchMode('register')"
+        >
+          <UserPlus :size="14" />注册
+        </button>
+      </div>
+
+      <h1>{{ mode === "login" ? "登录账户" : "创建账户" }}</h1>
+      <p class="login-sub">
+        {{
+          mode === "login"
+            ? "请使用用户名、密码与验证码登录"
+            : "注册新账户，注册成功后将自动登录"
+        }}
+      </p>
+
+      <form class="login-form" @submit.prevent="submit">
+        <label class="login-field">
+          <span class="login-label">用户名</span>
+          <div class="login-input">
+            <User :size="15" />
+            <input
+              v-model="username"
+              type="text"
+              :placeholder="mode === 'register' ? '3-32 位字母、数字或下划线' : '请输入用户名'"
+              autocomplete="username"
+              @keyup.enter="submit"
+            />
+          </div>
+        </label>
+
+        <label class="login-field">
+          <span class="login-label">密码</span>
+          <div class="login-input">
+            <Lock :size="15" />
+            <input
+              v-model="password"
+              type="password"
+              :placeholder="mode === 'register' ? '至少 6 位' : '请输入密码'"
+              autocomplete="current-password"
+              @keyup.enter="submit"
+            />
+          </div>
+        </label>
+
+        <label v-if="mode === 'register'" class="login-field">
+          <span class="login-label">确认密码</span>
+          <div class="login-input">
+            <Lock :size="15" />
+            <input
+              v-model="confirmPassword"
+              type="password"
+              placeholder="请再次输入密码"
+              autocomplete="new-password"
+              @keyup.enter="submit"
+            />
+          </div>
+        </label>
+
+        <label class="login-field">
+          <span class="login-label">验证码</span>
+          <div class="login-captcha">
+            <div class="login-input">
+              <ShieldCheck :size="15" />
+              <input
+                v-model="captchaCode"
+                type="text"
+                maxlength="4"
+                placeholder="不区分大小写"
+                autocomplete="off"
+                @keyup.enter="submit"
+              />
+            </div>
+            <button
+              type="button"
+              class="captcha-image"
+              :class="{ loading: captchaLoading }"
+              title="看不清？点击刷新"
+              aria-label="刷新验证码"
+              @click="refreshCaptcha"
+            >
+              <img v-if="captchaImage" :src="captchaImage" alt="验证码" />
+              <span v-else>{{ captchaLoading ? "加载中…" : "获取失败，点击重试" }}</span>
+            </button>
+          </div>
+        </label>
+
+        <p v-if="error" class="login-error" role="alert">{{ error }}</p>
+
+        <button class="login-submit" type="submit" :disabled="loading || captchaLoading">
+          <LogIn v-if="mode === 'login'" :size="16" />
+          <UserPlus v-else :size="16" />
+          {{ loading ? "提交中…" : mode === "login" ? "登 录" : "注 册" }}
+        </button>
+      </form>
+
+      <p class="login-hint">
+        <KeyRound :size="12" /> 默认账号：admin / admin123
+      </p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.login-page {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(720px 420px at 18% 12%, #598aff14, transparent 62%),
+    radial-gradient(640px 420px at 86% 88%, #26a69a10, transparent 60%),
+    #13161b;
+  font-family: "IBM Plex Sans", "Noto Sans SC", sans-serif;
+}
+.login-card {
+  width: 100%;
+  max-width: 388px;
+  padding: 30px 34px 26px;
+  background: #181c23;
+  border: 1px solid #2a2e37;
+  border-radius: 10px;
+  box-shadow: 0 22px 60px #00000055;
+  color: #d9dee7;
+}
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.login-brand-mark {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: #3869c9;
+  color: #fff;
+}
+.login-brand strong {
+  display: block;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+.login-brand strong em {
+  font-style: normal;
+  color: #598aff;
+}
+.login-brand p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #7e8796;
+}
+.login-tabs {
+  display: flex;
+  gap: 22px;
+  margin-top: 22px;
+  border-bottom: 1px solid #2a2e37;
+}
+.login-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 2px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: #7e8796;
+  font-size: 13px;
+  cursor: pointer;
+}
+.login-tabs button.active {
+  color: #d9dee7;
+  border-bottom-color: #598aff;
+}
+.login-card h1 {
+  margin: 20px 0 0;
+  font-size: 21px;
+  font-weight: 600;
+}
+.login-sub {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #7e8796;
+}
+.login-form {
+  margin-top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.login-label {
+  font-size: 11px;
+  color: #aab2c0;
+}
+.login-input {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 40px;
+  padding: 0 12px;
+  background: #13161b;
+  border: 1px solid #2a2e37;
+  border-radius: 5px;
+  color: #7e8796;
+  transition: border-color 0.15s;
+}
+.login-input:focus-within {
+  border-color: #598aff;
+}
+.login-input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: #d9dee7;
+  font-size: 13px;
+}
+.login-input input::placeholder {
+  color: #59606e;
+}
+.login-captcha {
+  display: flex;
+  gap: 10px;
+}
+.login-captcha .login-input {
+  flex: 1;
+}
+.captcha-image {
+  width: 120px;
+  height: 40px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: #13161b;
+  border: 1px solid #2a2e37;
+  border-radius: 5px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.captcha-image:hover {
+  border-color: #598aff;
+}
+.captcha-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.captcha-image span {
+  font-size: 10px;
+  color: #59606e;
+}
+.captcha-image.loading {
+  pointer-events: none;
+  opacity: 0.55;
+}
+.login-error {
+  margin: 0;
+  padding: 9px 12px;
+  background: #ef535012;
+  border: 1px solid #ef535040;
+  border-radius: 5px;
+  color: #ef5350;
+  font-size: 12px;
+}
+.login-submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  margin-top: 2px;
+  background: #598aff;
+  border: 0;
+  border-radius: 5px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.login-submit:hover:not(:disabled) {
+  background: #4777ec;
+}
+.login-submit:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.login-hint {
+  margin: 20px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #59606e;
+  font-size: 11px;
+}
+</style>

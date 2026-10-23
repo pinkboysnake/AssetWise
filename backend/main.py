@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from contextlib import asynccontextmanager
@@ -20,12 +20,13 @@ async def lifespan(app: FastAPI):
     logger.info("应用启动，初始化任务调度器...")
 
     from app.cache import cache
-    from app.database import init_db, close_db
+    from app.database import init_db, close_db, ensure_default_user
     from app.tasks import init_http, close_http
 
     await init_db()
     await cache.connect()
     init_http()
+    await ensure_default_user()
 
     scheduler.start()
 
@@ -93,11 +94,13 @@ async def health_check():
 
 
 # 导入路由
-from app.routers import data, stocks, holdings
+from app.routers import auth, data, holdings, stocks
+from app.security import get_current_user
 
-app.include_router(data.router)
-app.include_router(stocks.router)
-app.include_router(holdings.router)
+app.include_router(auth.router)
+app.include_router(data.router, dependencies=[Depends(get_current_user)])
+app.include_router(stocks.router, dependencies=[Depends(get_current_user)])
+app.include_router(holdings.router, dependencies=[Depends(get_current_user)])
 
 
 if __name__ == "__main__":

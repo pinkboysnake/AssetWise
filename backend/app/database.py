@@ -1,6 +1,15 @@
 import logging
+from datetime import datetime
 
-from sqlalchemy import BigInteger, Date, Float, String, UniqueConstraint, text
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    DateTime,
+    Numeric,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -12,6 +21,13 @@ engine = None
 Session = None
 dialect = "sqlite"
 
+# 价格 / 金额统一精度：DECIMAL(24,10)（支持 BTC 大额价格与 PEPE 等小数价格）
+PRICE_DECIMAL = Numeric(24, 10, asdecimal=False)
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
 
 class Base(DeclarativeBase):
     pass
@@ -22,11 +38,11 @@ class DailyOHLC(Base):
     __table_args__ = (UniqueConstraint("symbol", "date", name="uq_symbol_date"),)
 
     symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
-    date: Mapped[str] = mapped_column(String(10), primary_key=True)
-    open: Mapped[float] = mapped_column(Float)
-    high: Mapped[float] = mapped_column(Float)
-    low: Mapped[float] = mapped_column(Float)
-    close: Mapped[float] = mapped_column(Float)
+    date: Mapped[datetime] = mapped_column(Date, primary_key=True)
+    open: Mapped[float] = mapped_column(PRICE_DECIMAL)
+    high: Mapped[float] = mapped_column(PRICE_DECIMAL)
+    low: Mapped[float] = mapped_column(PRICE_DECIMAL)
+    close: Mapped[float] = mapped_column(PRICE_DECIMAL)
     volume: Mapped[int] = mapped_column(BigInteger)
 
 
@@ -34,8 +50,27 @@ class Holding(Base):
     __tablename__ = "holdings"
 
     symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
-    quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
-    addition: Mapped[float | None] = mapped_column(Float, nullable=True)
+    quantity: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
+    addition: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=text("CURRENT_TIMESTAMP"),
+    )
 
 
 async def init_db():
@@ -67,14 +102,15 @@ async def close_db():
 
 
 def rows_to_dict(rows) -> list[dict]:
+    """统一行格式：date→字符串、价格→float、volume→int（兼容 MySQL DECIMAL/DATE 与 SQLite）"""
     return [
         {
-            "date": row["date"],
-            "open": row["open"],
-            "high": row["high"],
-            "low": row["low"],
-            "close": row["close"],
-            "volume": row["volume"],
+            "date": str(row["date"]),
+            "open": float(row["open"]),
+            "high": float(row["high"]),
+            "low": float(row["low"]),
+            "close": float(row["close"]),
+            "volume": int(row["volume"]),
         }
         for row in rows
     ]
@@ -85,9 +121,10 @@ async def load_rows(symbol: str, start: str | None = None, limit: int | None = N
     async with Session() as session:
         result = await session.execute(
             text(
-                "SELECT date, open, high, low, close, volume FROM daily_ohlcv "
-                "WHERE symbol = :symbol AND (:start IS NULL OR date >= :start) "
-                "ORDER BY date ASC"
+                "SELECT `date`, `open`, `high`, `low`, `close`, volume "
+                "FROM daily_ohlcv "
+                "WHERE symbol = :symbol AND (:start IS NULL OR `date` >= :start) "
+                "ORDER BY `date` ASC"
                 + (" LIMIT :limit" if limit else "")
             ),
             {"symbol": symbol, "start": start, "limit": limit},
@@ -99,8 +136,9 @@ async def load_latest(symbol: str, count: int = 10):
     async with Session() as session:
         result = await session.execute(
             text(
-                "SELECT date, open, high, low, close, volume FROM daily_ohlcv "
-                "WHERE symbol = :symbol ORDER BY date DESC LIMIT :count"
+                "SELECT `date`, `open`, `high`, `low`, `close`, volume "
+                "FROM daily_ohlcv "
+                "WHERE symbol = :symbol ORDER BY `date` DESC LIMIT :count"
             ),
             {"symbol": symbol, "count": count},
         )
@@ -115,17 +153,17 @@ async def upsert_rows(symbol: str, rows: list[dict]):
     async with Session() as session:
         if dialect == "mysql":
             stmt = text(
-                "INSERT INTO daily_ohlcv (symbol, date, open, high, low, close, volume) "
+                "INSERT INTO daily_ohlcv (symbol, `date`, `open`, `high`, `low`, `close`, volume) "
                 "VALUES (:symbol, :date, :open, :high, :low, :close, :volume) "
-                "ON DUPLICATE KEY UPDATE open=VALUES(open), high=VALUES(high), "
-                "low=VALUES(low), close=VALUES(close), volume=VALUES(volume)"
+                "ON DUPLICATE KEY UPDATE `open`=VALUES(`open`), `high`=VALUES(`high`), "
+                "`low`=VALUES(`low`), `close`=VALUES(`close`), volume=VALUES(volume)"
             )
         else:
             stmt = text(
-                "INSERT INTO daily_ohlcv (symbol, date, open, high, low, close, volume) "
+                "INSERT INTO daily_ohlcv (symbol, `date`, `open`, `high`, `low`, `close`, volume) "
                 "VALUES (:symbol, :date, :open, :high, :low, :close, :volume) "
-                "ON CONFLICT(symbol, date) DO UPDATE SET open=excluded.open, "
-                "high=excluded.high, low=excluded.low, close=excluded.close, "
+                "ON CONFLICT(symbol, `date`) DO UPDATE SET `open`=excluded.`open`, "
+                "`high`=excluded.`high`, `low`=excluded.`low`, `close`=excluded.`close`, "
                 "volume=excluded.volume"
             )
         for row in rows:
@@ -143,9 +181,9 @@ async def load_holdings():
         additions = {}
         for row in result.mappings().all():
             if row["quantity"] is not None:
-                quantities[row["symbol"]] = row["quantity"]
+                quantities[row["symbol"]] = float(row["quantity"])
             if row["addition"] is not None:
-                additions[row["symbol"]] = row["addition"]
+                additions[row["symbol"]] = float(row["addition"])
         return quantities, additions
 
 
@@ -167,3 +205,54 @@ async def save_holdings(quantities: dict, additions: dict):
                 },
             )
         await session.commit()
+
+
+async def load_user(username: str) -> dict | None:
+    """按用户名读取用户记录"""
+    async with Session() as session:
+        result = await session.execute(
+            text("SELECT id, username, password_hash FROM users WHERE username = :username"),
+            {"username": username},
+        )
+        row = result.mappings().first()
+        return dict(row) if row else None
+
+
+async def create_user(username: str, password_hash: str) -> None:
+    """创建用户"""
+    async with Session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO users (username, password_hash, created_at) "
+                "VALUES (:username, :password_hash, :created_at)"
+            ),
+            {
+                "username": username,
+                "password_hash": password_hash,
+                "created_at": _now(),
+            },
+        )
+        await session.commit()
+
+
+async def ensure_default_user():
+    """首次启动时若用户表为空，创建默认账号 admin / admin123"""
+    from app.security import hash_password
+
+    async with Session() as session:
+        count = (await session.execute(text("SELECT COUNT(*) FROM users"))).scalar()
+        if count:
+            return
+        await session.execute(
+            text(
+                "INSERT INTO users (username, password_hash, created_at) "
+                "VALUES (:username, :password_hash, :created_at)"
+            ),
+            {
+                "username": "admin",
+                "password_hash": hash_password("admin123"),
+                "created_at": _now(),
+            },
+        )
+        await session.commit()
+        logger.info("用户表为空，已创建默认账号 admin / admin123")

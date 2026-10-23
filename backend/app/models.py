@@ -56,3 +56,17 @@ class StocksResponse(BaseModel):
 class HoldingsPayload(BaseModel):
     quantities: dict[str, Any] = {}
     additions: dict[str, Any] = {}
+
+
+class LoginPayload(BaseModel):
+    username: str
+    password: str
+    captcha_id: str
+    captcha_code: str
+
+
+class RegisterPayload(BaseModel):
+    username: str
+    password: str
+    captcha_id: str
+    captcha_code: str

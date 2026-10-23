@@ -1,18 +1,27 @@
 /**
  * 股票数据API服务
  */
+import { clearSession, getToken } from "./authService";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 async function request(path, options = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
+  const headers = { ...(options.headers || {}) };
+  const token = getToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       ...options,
+      headers,
       signal: controller.signal,
     });
     const result = await response.json();
+    if (response.status === 401) {
+      clearSession();
+      window.dispatchEvent(new CustomEvent("aw:auth-change"));
+    }
     if (!response.ok || result.status === "error") {
       throw new Error(
         result.detail || result.message || `请求失败 (${response.status})`,
