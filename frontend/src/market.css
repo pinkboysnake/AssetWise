@@ -42,6 +42,12 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .intervals button { width: 30px; height: 28px; border-radius: 4px; color: var(--muted); }
 .market-workspace button.selected { color: var(--accent); background: var(--accent-soft); }
 .tool-button { height: 30px; padding: 0 9px; display: inline-flex; align-items: center; gap: 7px; color: var(--muted); border-radius: 4px; white-space: nowrap; }
+.indicator-menu { position: relative; }
+.indicator-panel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 170px; padding: 5px; display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 24px #0004; }
+.indicator-option { height: 30px; padding: 0 8px; display: flex; align-items: center; gap: 8px; border-radius: 4px; color: var(--text); white-space: nowrap; cursor: pointer; }
+.indicator-option:hover { background: var(--hover); }
+.indicator-option svg { color: var(--muted); }
+.indicator-option input { margin: 0; accent-color: var(--accent); cursor: pointer; }
 .toolbar-spacer { flex: 1; }
 .workspace-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 49px minmax(0, 1fr) 302px; }
 .workspace-body.sidebar-hidden { grid-template-columns: 49px minmax(0, 1fr); }

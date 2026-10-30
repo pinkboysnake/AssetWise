@@ -69,10 +69,10 @@ export async function fetchStocksList() {
 }
 
 // 获取单只股票数据
-export async function fetchStockData(symbol, period = "1mo") {
+export async function fetchStockData(symbol, period = "1mo", interval = "1d") {
   try {
     return await request(
-      `/api/stocks/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`,
+      `/api/stocks/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}&interval=${encodeURIComponent(interval)}`,
     );
   } catch (error) {
     console.error(`Error fetching data for ${symbol}:`, error);

@@ -99,9 +99,7 @@ function applyScaleMargins() {
 
 function update() {
   if (!chart) return;
-  const zoneByDate = new Map(
-    props.zoneBands.map((band) => [band.date, band]),
-  );
+  const zoneByDate = new Map(props.zoneBands.map((band) => [band.date, band]));
   const zoneColors = {
     bottom: {
       upColor: "#00c853",
@@ -210,7 +208,7 @@ function setMarkers() {
     }
   };
   push(props.buyMarkers, "belowBar", "#f5d76e", "arrowUp", "买");
-  push(props.sellMarkers, "aboveBar", "#2962ff", "arrowDown", "卖");
+  push(props.sellMarkers, "aboveBar", "#2962ff", "arrowDown", "停");
   markers.sort((left, right) => left.time.localeCompare(right.time));
   createSeriesMarkers(candles, markers);
 }
@@ -387,10 +385,16 @@ onMounted(() => {
   });
   chart
     .priceScale("volume")
-    .applyOptions({ scaleMargins: { top: 0.83, bottom: 0 }, visible: props.showVolume });
+    .applyOptions({
+      scaleMargins: { top: 0.83, bottom: 0 },
+      visible: props.showVolume,
+    });
   chart
     .priceScale("macd")
-    .applyOptions({ scaleMargins: { top: 0.85, bottom: 0 }, visible: props.showMacd });
+    .applyOptions({
+      scaleMargins: { top: 0.85, bottom: 0 },
+      visible: props.showMacd,
+    });
   applyScaleMargins();
   configureAverages();
   let lastHoverDate = null;

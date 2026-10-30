@@ -57,11 +57,16 @@ def _market_open() -> bool:
     return time(9, 30) <= now.time() <= time(16, 0)
 
 
-async def _fetch_yahoo(symbol: str, period: str):
+async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
     """从 Yahoo 拉取原始数据（不落库）"""
+    if period == "max":
+        # range=max 会被 Yahoo 降级为月线，改用起止时间获取完整日线
+        params = {"period1": 0, "period2": int(datetime.now(timezone.utc).timestamp()), "interval": interval}
+    else:
+        params = {"range": period, "interval": interval}
     response = await _client.get(
         f"{KLINE_URL}/{quote(symbol, safe='')}",
-        params={"range": period, "interval": "1d"},
+        params=params,
     )
     response.raise_for_status()
     payload = response.json()
@@ -72,16 +77,20 @@ async def _fetch_yahoo(symbol: str, period: str):
     metadata = instrument["meta"]
     if metadata.get("symbol", "").upper() != symbol:
         raise ValueError("Provider returned a different symbol")
+    if metadata.get("dataGranularity", interval) != interval:
+        raise ValueError("Provider returned a different interval")
     market_zone = ZoneInfo(metadata.get("exchangeTimezoneName") or "America/New_York")
     timestamps = instrument.get("timestamp") or []
     values = instrument["indicators"]["quote"][0]
+    daily = interval == "1d"
     rows = []
     for index, timestamp in enumerate(timestamps):
         raw_prices = [values[field][index] for field in ("open", "high", "low", "close")]
         raw_volume = values["volume"][index]
         if timestamp is None or raw_volume is None or any(value is None for value in raw_prices):
             continue
-        date = datetime.fromtimestamp(timestamp, market_zone).date()
+        bar_time = datetime.fromtimestamp(timestamp, market_zone)
+        date = bar_time.date().isoformat() if daily else bar_time.isoformat()
         prices = [float(value) for value in raw_prices]
         volume = float(raw_volume)
         if not all(math.isfinite(value) for value in [*prices, volume]):
@@ -89,22 +98,26 @@ async def _fetch_yahoo(symbol: str, period: str):
         open_price, high, low, close_price = prices
         if not (0 < low <= min(open_price, close_price) <= max(open_price, close_price) <= high) or volume < 0:
             raise ValueError("Invalid OHLCV data")
-        rows.append({
-            "date": date.isoformat(),
+        row = {
+            "date": date,
             "open": open_price,
             "close": close_price,
             "high": high,
             "low": low,
             "volume": int(volume),
-        })
+        }
+        if not daily:
+            row["ts"] = int(timestamp)
+        rows.append(row)
     rows = sorted({row["date"]: row for row in rows}.values(), key=lambda row: row["date"])
-    today = datetime.now(ZoneInfo("America/New_York")).date()
-    rows = [row for row in rows if row["date"] <= today.isoformat()]
-    if period in ("1d", "5d"):
-        rows = rows[-(1 if period == "1d" else 5):]
-    else:
-        start = _period_start(period, today)
-        rows = [row for row in rows if row["date"] >= start]
+    if daily:
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        rows = [row for row in rows if row["date"] <= today.isoformat()]
+        if period in ("1d", "5d"):
+            rows = rows[-(1 if period == "1d" else 5):]
+        else:
+            start = _period_start(period, today)
+            rows = [row for row in rows if row["date"] >= start]
     if not rows:
         raise ValueError("No market data returned")
     return rows, metadata
@@ -118,7 +131,7 @@ def _clip(rows: list[dict], period: str) -> list[dict]:
     return [row for row in rows if row["date"] >= start]
 
 
-async def _history(symbol: str, period: str):
+async def _history(symbol: str, period: str, interval: str = "1d"):
     """带 Redis + 数据库缓存的行情读取"""
     if period not in PERIOD_DAYS:
         raise ValueError("Unsupported period")
@@ -126,40 +139,43 @@ async def _history(symbol: str, period: str):
     if symbol != "^NDX" and not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}(?:=X)?", symbol):
         raise ValueError("Invalid symbol")
 
-    cached = await cache.get(kline_key(symbol, period))
+    cached = await cache.get(kline_key(symbol, period, interval))
     if cached:
         return cached, None
 
     today = datetime.now(ZoneInfo("America/New_York")).date()
     stale_limit = (today - timedelta(days=3)).isoformat()
-    market_open = _market_open()
-    ttl_short = 60 if market_open else settings.redis_ttl_short
-    ttl_long = 60 if market_open else settings.redis_ttl_long
+    is_live = _market_open() or "-USD" in symbol or symbol.endswith("=X")
+    ttl_short = 30 if is_live else settings.redis_ttl_short
+    ttl_long = 60 if is_live else settings.redis_ttl_long
+    daily = interval == "1d"
 
-    if not market_open and period in TINY_PERIODS:
+    if daily and not is_live and period in TINY_PERIODS:
         db_rows = await load_latest(symbol, 5)
         needed = 1 if period == "1d" else 5
         if db_rows and db_rows[-1]["date"] >= stale_limit and len(db_rows) >= needed:
             rows = _clip(db_rows, period)
             if rows:
-                await cache.set(kline_key(symbol, period), rows, ttl_short)
+                await cache.set(kline_key(symbol, period, interval), rows, ttl_short)
                 return rows, None
-    elif not market_open:
+    elif daily and not is_live:
         start = _period_start(period, today)
         db_rows = await load_rows(symbol, start=start)
         covered = db_rows and db_rows[0]["date"] <= start
         if period == "max":
             covered = bool(db_rows and len(db_rows) >= 1500)
         if db_rows and db_rows[-1]["date"] >= stale_limit and covered:
-            await cache.set(kline_key(symbol, period), db_rows, ttl_long)
+            await cache.set(kline_key(symbol, period, interval), db_rows, ttl_long)
             return db_rows, None
 
     try:
-        rows, metadata = await _fetch_yahoo(symbol, period)
+        rows, metadata = await _fetch_yahoo(symbol, period, interval)
     except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError) as exc:
         logger.warning("Yahoo Finance request failed for %s: %s", symbol, exc)
         if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
             raise RuntimeError("Yahoo Finance 请求过于频繁（429），请稍后重试") from exc
+        if not daily:
+            raise RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试") from exc
         fallback = await load_latest(symbol, 2600)
         if fallback:
             fallback = _clip(fallback, period)
@@ -168,9 +184,10 @@ async def _history(symbol: str, period: str):
                 return fallback, None
         raise RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试") from exc
 
-    await upsert_rows(symbol, rows)
+    if daily:
+        await upsert_rows(symbol, rows)
     ttl = ttl_short if period in SHORT_PERIODS else ttl_long
-    await cache.set(kline_key(symbol, period), rows, ttl)
+    await cache.set(kline_key(symbol, period, interval), rows, ttl)
     return rows, metadata
 
 
@@ -195,8 +212,8 @@ async def get_latest_nas100_data():
     }
 
 
-async def get_stock_data(symbol: str, period: str = "1mo"):
-    rows, _ = await _history(symbol, period)
+async def get_stock_data(symbol: str, period: str = "1mo", interval: str = "1d"):
+    rows, _ = await _history(symbol, period, interval)
     return rows
 
 

@@ -54,7 +54,8 @@ async def get_stock_quotes(
 @router.get("/{symbol}", response_model=DataResponse)
 async def get_stock(
     symbol: str,
-    period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, ytd, max")
+    period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, ytd, max"),
+    interval: str = Query("1d", pattern="^(1d|1h)$", description="K线周期: 1d(日线) 或 1h(小时线)"),
 ):
     """
     获取指定股票的历史数据
@@ -62,9 +63,10 @@ async def get_stock(
     参数:
     - symbol: 股票代码 (例如: AAPL)
     - period: 时间周期 (默认: 1mo)
+    - interval: K线周期 (默认: 1d)
     """
     try:
-        data = await get_stock_data(symbol.upper(), period)
+        data = await get_stock_data(symbol.upper(), period, interval)
         if data:
             return DataResponse(
                 status="success",

@@ -69,7 +69,8 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0].url.host, "query1.finance.yahoo.com")
         self.assertEqual(requests[0].url.path, "/v8/finance/chart/^NDX")
-        self.assertEqual(requests[0].url.params["range"], "max")
+        self.assertNotIn("range", requests[0].url.params)
+        self.assertEqual(requests[0].url.params["period1"], "0")
         self.assertEqual(requests[0].url.params["interval"], "1d")
 
     async def test_latest_reports_yahoo_source_and_market_timestamp(self):

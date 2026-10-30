@@ -102,5 +102,7 @@ class RedisCache:
 cache = RedisCache(settings.redis_url)
 
 
-def kline_key(symbol: str, period: str) -> str:
-    return f"kline:{symbol}:{period}"
+def kline_key(symbol: str, period: str, interval: str = "1d") -> str:
+    if interval == "1d":
+        return f"kline:{symbol}:{period}"
+    return f"kline:{symbol}:{period}:{interval}"
