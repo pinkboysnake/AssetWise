@@ -73,7 +73,7 @@ class StrategyItem(BaseModel):
 class StrategiesPayload(BaseModel):
     symbol: str
     period: str
-    strategies: list[StrategyItem] = Field(max_length=20)
+    strategies: list[StrategyItem] = Field(max_length=50)
 
 
 class LoginPayload(BaseModel):

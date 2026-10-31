@@ -19,6 +19,8 @@ SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 SPARK_BATCH = 20  # Yahoo spark 单次最多 20 个标的
 LIVE_TTL = 5
 SYMBOL_PATTERN = re.compile(r"[A-Z][A-Z0-9.-]{0,14}(?:=X)?")
+# 收益率指数可为 0 或负值（如 2020 年 3 月 ^IRX）
+YIELD_INDICES = ("^IRX", "^FVX", "^TNX", "^TYX")
 PERIOD_DAYS = {
     "1d": 10, "5d": 20, "1mo": 31, "3mo": 93, "6mo": 186,
     "1y": 366, "2y": 732, "3y": 1096, "5y": 1830, "10y": 3660,
@@ -113,7 +115,8 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
         if not all(math.isfinite(value) for value in [*prices, volume]):
             raise ValueError("Non-finite market data")
         open_price, high, low, close_price = prices
-        if not (0 < low <= min(open_price, close_price) <= max(open_price, close_price) <= high) or volume < 0:
+        floor = -math.inf if symbol in YIELD_INDICES else 0
+        if not (floor < low <= min(open_price, close_price) <= max(open_price, close_price) <= high) or volume < 0:
             raise ValueError("Invalid OHLCV data")
         row = {
             "date": date,

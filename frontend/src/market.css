@@ -184,6 +184,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .strategy-save:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .strategy-save:disabled { opacity: .5; cursor: not-allowed; }
 .strategy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.strategy-group { margin-bottom: 18px; }
+.strategy-group-title { margin: 0 0 10px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.strategy-note { margin: 0 0 12px; color: var(--muted); font-size: 10px; }
 .strategy-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 13px; cursor: pointer; }
 .strategy-card:hover, .strategy-card:focus-visible { border-color: var(--accent); }
 .strategy-card-active { border-color: var(--accent); }
