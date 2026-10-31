@@ -106,3 +106,7 @@ def kline_key(symbol: str, period: str, interval: str = "1d") -> str:
     if interval == "1d":
         return f"kline:{symbol}:{period}"
     return f"kline:{symbol}:{period}:{interval}"
+
+
+def quote_key(symbol: str, period: str) -> str:
+    return f"quote:{symbol}:{period}"

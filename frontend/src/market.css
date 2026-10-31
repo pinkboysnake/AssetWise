@@ -49,7 +49,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .indicator-option svg { color: var(--muted); }
 .indicator-option input { margin: 0; accent-color: var(--accent); cursor: pointer; }
 .toolbar-spacer { flex: 1; }
-.workspace-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 49px minmax(0, 1fr) 302px; }
+.workspace-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 49px minmax(0, 1fr) var(--sidebar-w, 302px); }
 .workspace-body.sidebar-hidden { grid-template-columns: 49px minmax(0, 1fr); }
 .drawing-rail { border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 14px 0; }
 .drawing-rail .icon-button { width: 35px; height: 35px; }
@@ -102,6 +102,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .retry-button { padding: 8px 17px; border-radius: 4px; color: var(--accent); background: var(--accent-soft) !important; }
 .range-toolbar { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 5px 17px; min-height: 34px; border-top: 1px solid var(--border); }
 .range-options { display: flex; gap: 3px; }
+.range-clock { margin-left: auto; }
 .range-options button { color: var(--muted); padding: 5px 9px; border-radius: 3px; font-size: 11px; white-space: nowrap; }
 .chart-time { color: var(--text); font: 10px 'IBM Plex Mono', monospace; white-space: nowrap; }
 .chart-time span { color: var(--muted); margin-left: 7px; }
@@ -109,13 +110,13 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .market-summary > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .market-summary span { color: var(--muted); font-size: 9px; }
 .market-summary strong { font: 500 11px 'IBM Plex Mono', monospace; white-space: nowrap; }
-.watchlist-sidebar { min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); }
+.watchlist-sidebar { position: relative; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); }
+.sidebar-resize { position: absolute; top: 0; bottom: 0; left: -3px; width: 7px; cursor: ew-resize; touch-action: none; z-index: 3; }
+.sidebar-resize::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .15s; }
+.sidebar-resize:hover::after { background: var(--accent); }
+@media (max-width: 760px) { .sidebar-resize { display: none; } }
 .watchlist-heading { padding: 10px 14px 5px 17px; display: flex; align-items: center; justify-content: space-between; }
 .watchlist-heading h2 { font-size: 12px; font-weight: 500; display: flex; align-items: center; gap: 8px; }
-.watchlist-tabs { display: flex; gap: 19px; padding: 0 17px; border-bottom: 1px solid var(--border); min-height: 35px; }
-.watchlist-tabs button { color: var(--muted); display: flex; gap: 5px; align-items: center; padding: 0; font-size: 10px; border-bottom: 2px solid transparent; }
-.watchlist-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
-.watchlist-tabs button span { color: var(--muted); font: 9px 'IBM Plex Mono', monospace; }
 .watchlist-search { display: flex; align-items: center; gap: 7px; color: var(--muted); margin: 12px 13px 9px; padding: 7px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
 .watchlist-search input { background: transparent; border: none; color: var(--text); font-size: 10px; outline: none; min-width: 0; width: 100%; }
 .watchlist-search:focus-within { border-color: var(--accent); }
@@ -136,7 +137,11 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .watch-price, .watch-change { text-align: right; font: 10px 'IBM Plex Mono', monospace; }
 .list-message { padding: 17px; color: var(--muted); font-size: 11px; }
 .list-message button { color: var(--accent); }
-.instrument-details { border-top: 1px solid var(--border); padding: 16px 18px 14px; background: var(--surface); }
+.instrument-details { position: relative; flex: none; border-top: 1px solid var(--border); padding: 16px 18px 14px; background: var(--surface); }
+.instrument-details.resized { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.details-resize { position: absolute; top: 0; left: 0; right: 0; height: 8px; cursor: ns-resize; touch-action: none; z-index: 2; }
+.details-resize::after { content: ''; position: absolute; left: 50%; top: 2px; width: 28px; height: 3px; margin-left: -14px; border-radius: 2px; background: var(--border); transition: background .15s; }
+.details-resize:hover::after { background: var(--accent); }
 .details-title { display: flex; align-items: center; gap: 8px; }
 .instrument-icon.small { width: 23px; height: 23px; border-radius: 4px; font-size: 14px; }
 .details-title strong { font: 500 13px 'IBM Plex Mono', monospace; }
@@ -167,9 +172,14 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .table-scroll tr:hover td { background: var(--surface); }
 .table-message { padding: 40px 0; text-align: center; color: var(--muted); }
 .strategy-view { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 16px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
-.strategy-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 0 14px; }
-.strategy-heading h2 { font-size: 12px; font-weight: 500; }
+.strategy-heading { display: flex; align-items: baseline; justify-content: flex-end; gap: 12px; padding: 10px 0 14px; }
+.strategy-heading h2 { font-size: 12px; font-weight: 500; margin-right: auto; }
 .strategy-heading span { color: var(--muted); font-size: 9px; }
+.strategy-heading span.positive { color: var(--green); }
+.strategy-heading span.negative { color: var(--red); }
+.strategy-save { align-self: center; padding: 4px 10px; font-size: 10px; color: var(--text); border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
+.strategy-save:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.strategy-save:disabled { opacity: .5; cursor: not-allowed; }
 .strategy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
 .strategy-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 13px; cursor: pointer; }
 .strategy-card:hover, .strategy-card:focus-visible { border-color: var(--accent); }
@@ -237,6 +247,6 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 @media (max-width: 760px) {
 	.market-workspace .chart-toolbar { height: auto; min-height: 46px; flex-wrap: wrap; padding-top: 6px; padding-bottom: 6px; }
 }
-@media (min-width: 1600px) { .workspace-body { grid-template-columns: 53px minmax(0, 1fr) 330px; } .watchlist-select { padding-top: 12px; padding-bottom: 12px; } }
-@media (max-width: 1050px) { .brand-caption, .brand-divider { display: none; } .app-header { gap: 25px; } .workspace-body { grid-template-columns: 45px minmax(0, 1fr) 265px; } .instrument-header { padding: 17px 16px 12px; } .instrument-title h1 { font-size: 14px; } .instrument-price strong { font-size: 21px; } .exchange, .instrument-star { display: none; } .ohlc-strip { padding-left: 16px; gap: 9px; } .market-summary { padding: 14px 16px; gap: 9px; } .market-summary strong { font-size: 10px; } .watchlist-select, .watchlist-columns { grid-template-columns: minmax(0, 1fr) 73px 59px; } }
+@media (min-width: 1600px) { .workspace-body { grid-template-columns: 53px minmax(0, 1fr) var(--sidebar-w, 330px); } .watchlist-select { padding-top: 12px; padding-bottom: 12px; } }
+@media (max-width: 1050px) { .brand-caption, .brand-divider { display: none; } .app-header { gap: 25px; } .workspace-body { grid-template-columns: 45px minmax(0, 1fr) var(--sidebar-w, 265px); } .instrument-header { padding: 17px 16px 12px; } .instrument-title h1 { font-size: 14px; } .instrument-price strong { font-size: 21px; } .exchange, .instrument-star { display: none; } .ohlc-strip { padding-left: 16px; gap: 9px; } .market-summary { padding: 14px 16px; gap: 9px; } .market-summary strong { font-size: 10px; } .watchlist-select, .watchlist-columns { grid-template-columns: minmax(0, 1fr) 73px 59px; } }
 @media (max-width: 760px) { .market-workspace { height: auto; min-height: 100dvh; overflow: visible; } .app-header { padding: 0 12px; height: 51px; min-height: 51px; gap: 18px; } .brand { gap: 5px; } .brand strong { font-size: 17px; } .brand-mark { width: 23px; } .main-nav { gap: 12px; } .main-nav button { font-size: 10px; gap: 4px; } .main-nav svg { display: none; } .header-right { gap: 3px; } .avatar, .connection { display: none; } .chart-toolbar { gap: 3px; padding: 0 7px; } .symbol-picker { gap: 6px; padding: 0 4px; } .toolbar-separator { margin: 0 3px; } .tool-button { padding: 0 6px; gap: 4px; font-size: 10px; } .tool-button span { display: none; } .fullscreen-button { display: none; } .chart-toolbar .icon-button { width: 28px; } .workspace-body, .workspace-body.sidebar-hidden { display: flex; flex-direction: column; } .drawing-rail { display: none; } .chart-main { height: 660px; flex: none; } .instrument-header { padding: 16px 12px 10px; gap: 7px; } .instrument-title { gap: 8px; } .instrument-title h1 { font-size: 13px; } .instrument-icon { width: 29px; height: 29px; font-size: 19px; } .instrument-price strong { font-size: 19px; } .instrument-price > span { font-size: 8px; } .instrument-title p { font-size: 9px; gap: 5px; } .ohlc-strip { padding: 5px 12px 9px; font-size: 9px; gap: 7px; } .ohlc-strip .bar-date { flex-basis: 100%; } .range-toolbar { padding: 8px; } .range-options button { padding: 5px 7px; font-size: 10px; } .chart-time { font-size: 9px; } .chart-time span { display: none; } .market-summary { grid-template-columns: repeat(3, 1fr); gap: 14px; padding: 13px 12px; } .market-summary > div:nth-child(4), .market-summary > div:nth-child(5) { display: none; } .market-summary strong { font-size: 11px; } .watchlist-sidebar { border-left: 0; border-top: 1px solid var(--border); min-height: 450px; } .watchlist-scroll { max-height: 300px; min-height: 120px; flex: none; } .watchlist-select, .watchlist-columns { grid-template-columns: minmax(0, 1fr) 100px 85px; } .watchlist-select { padding-top: 12px; padding-bottom: 12px; } .watch-price, .watch-change { font-size: 11px; } .instrument-details { display: none; } .status-bar { min-height: 30px; gap: 12px; flex-wrap: wrap; font-size: 8px; padding: 7px 12px; } .status-right { display: none; } .history-view { padding: 0 12px; } .table-scroll td, .table-scroll th { padding: 10px 9px; } }

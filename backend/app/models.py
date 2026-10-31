@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Any, Optional
 
@@ -56,6 +56,24 @@ class StocksResponse(BaseModel):
 class HoldingsPayload(BaseModel):
     quantities: dict[str, Any] = {}
     additions: dict[str, Any] = {}
+
+
+class StrategyItem(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: Optional[str] = Field(default=None, max_length=255)
+    total_return: Optional[float] = None
+    profit: Optional[float] = None
+    latest_type: Optional[str] = Field(default=None, max_length=16)
+    latest_text: Optional[str] = Field(default=None, max_length=255)
+    buys: list[dict[str, Any]] = Field(default_factory=list, max_length=20000)
+    sells: list[dict[str, Any]] = Field(default_factory=list, max_length=20000)
+    stats: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+
+
+class StrategiesPayload(BaseModel):
+    symbol: str
+    period: str
+    strategies: list[StrategyItem] = Field(max_length=20)
 
 
 class LoginPayload(BaseModel):

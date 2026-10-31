@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     
     # 股票列表 (前100家公司示例)
     nas100_stocks: list = [
+        "^GSPC",
         "AAPL", "MSFT", "AMZN", "NVDA", "TSLA",
         "GOOG", "META", "AVGO", "ASML", "COST",
         "NFLX", "CMCSA", "AMD", "CSCO", "QCOM",

@@ -1,7 +1,9 @@
+import json
 import logging
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Date,
     DateTime,
@@ -54,6 +56,31 @@ class Holding(Base):
     addition: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+
+class Strategy(Base):
+    __tablename__ = "strategies"
+    __table_args__ = (
+        UniqueConstraint("symbol", "period", "name", name="uk_strategy"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    period: Mapped[str] = mapped_column(String(8))
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    total_return: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
+    profit: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
+    latest_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    latest_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    buys: Mapped[list] = mapped_column(JSON)
+    sells: Mapped[list] = mapped_column(JSON)
+    stats: Mapped[list] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=text("CURRENT_TIMESTAMP"),
     )
 
 
@@ -205,6 +232,68 @@ async def save_holdings(quantities: dict, additions: dict):
                 },
             )
         await session.commit()
+
+
+async def save_strategies(symbol: str, period: str, items: list[dict]):
+    """覆盖式保存某标的、某区间下的全部策略"""
+    async with Session() as session:
+        await session.execute(
+            text("DELETE FROM strategies WHERE symbol = :symbol AND period = :period"),
+            {"symbol": symbol, "period": period},
+        )
+        for item in items:
+            await session.execute(
+                text(
+                    "INSERT INTO strategies (symbol, period, name, description, total_return, "
+                    "profit, latest_type, latest_text, buys, sells, stats) VALUES "
+                    "(:symbol, :period, :name, :description, :total_return, :profit, "
+                    ":latest_type, :latest_text, :buys, :sells, :stats)"
+                ),
+                {
+                    "symbol": symbol,
+                    "period": period,
+                    **{k: item.get(k) for k in (
+                        "name", "description", "total_return", "profit",
+                        "latest_type", "latest_text",
+                    )},
+                    **{k: json.dumps(item.get(k) or [], ensure_ascii=False)
+                       for k in ("buys", "sells", "stats")},
+                },
+            )
+        await session.commit()
+
+
+async def load_strategies(symbol: str | None = None, period: str | None = None):
+    """读取已保存的策略，可按标的 / 区间过滤"""
+    clauses, params = [], {}
+    if symbol:
+        clauses.append("symbol = :symbol")
+        params["symbol"] = symbol
+    if period:
+        clauses.append("period = :period")
+        params["period"] = period
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    async with Session() as session:
+        result = await session.execute(
+            text(
+                "SELECT symbol, period, name, description, total_return, profit, "
+                "latest_type, latest_text, buys, sells, stats, updated_at "
+                f"FROM strategies {where} ORDER BY symbol, period, profit DESC"
+            ),
+            params,
+        )
+        rows = []
+        for row in result.mappings().all():
+            item = dict(row)
+            for key in ("buys", "sells", "stats"):
+                if isinstance(item[key], str):
+                    item[key] = json.loads(item[key])
+            for key in ("total_return", "profit"):
+                if item[key] is not None:
+                    item[key] = float(item[key])
+            item["updated_at"] = str(item["updated_at"])
+            rows.append(item)
+        return rows
 
 
 async def load_user(username: str) -> dict | None:

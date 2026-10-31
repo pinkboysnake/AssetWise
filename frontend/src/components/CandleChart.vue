@@ -39,6 +39,7 @@ let measureLine;
 let measurePoints = [];
 let averages = [];
 let observer;
+let fitted = { first: undefined, length: 0 };
 
 function paneBottom() {
   const vol = props.showVolume;
@@ -177,7 +178,11 @@ function update() {
   }
   updateAverages();
   setMarkers();
-  chart.timeScale().fitContent();
+  // 只在换标的/周期等数据集变化时铺满，后台刷新保留用户的缩放
+  const first = props.bars[0]?.date;
+  if (first !== fitted.first || Math.abs(props.bars.length - fitted.length) > 1)
+    chart.timeScale().fitContent();
+  fitted = { first, length: props.bars.length };
 }
 
 function setMarkers() {
@@ -383,18 +388,14 @@ onMounted(() => {
     lastValueVisible: false,
     crosshairMarkerVisible: false,
   });
-  chart
-    .priceScale("volume")
-    .applyOptions({
-      scaleMargins: { top: 0.83, bottom: 0 },
-      visible: props.showVolume,
-    });
-  chart
-    .priceScale("macd")
-    .applyOptions({
-      scaleMargins: { top: 0.85, bottom: 0 },
-      visible: props.showMacd,
-    });
+  chart.priceScale("volume").applyOptions({
+    scaleMargins: { top: 0.83, bottom: 0 },
+    visible: props.showVolume,
+  });
+  chart.priceScale("macd").applyOptions({
+    scaleMargins: { top: 0.85, bottom: 0 },
+    visible: props.showMacd,
+  });
   applyScaleMargins();
   configureAverages();
   let lastHoverDate = null;

@@ -8,13 +8,17 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from app.cache import cache, kline_key
+from app.cache import cache, kline_key, quote_key
 from app.config import settings
 from app.database import load_latest, load_rows, upsert_rows
 
 logger = logging.getLogger(__name__)
 SOURCE = "Yahoo Finance"
 KLINE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
+SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
+SPARK_BATCH = 20  # Yahoo spark 单次最多 20 个标的
+LIVE_TTL = 5
+SYMBOL_PATTERN = re.compile(r"[A-Z][A-Z0-9.-]{0,14}(?:=X)?")
 PERIOD_DAYS = {
     "1d": 10, "5d": 20, "1mo": 31, "3mo": 93, "6mo": 186,
     "1y": 366, "2y": 732, "3y": 1096, "5y": 1830, "10y": 3660,
@@ -23,6 +27,8 @@ PERIOD_DAYS = {
 SHORT_PERIODS = {"1d", "5d", "1mo"}
 TINY_PERIODS = {"1d", "5d"}
 _client = None
+# 标的 -> 非盘中抓取所确认的最新日期；盘中写入库的末行只是快照，不是收盘价
+_final_dates: dict[str, str] = {}
 
 
 def init_http():
@@ -55,6 +61,15 @@ def _market_open() -> bool:
     if now.weekday() >= 5:
         return False
     return time(9, 30) <= now.time() <= time(16, 0)
+
+
+def _is_live(symbol: str) -> bool:
+    """美股盘中、加密货币与外汇行情在持续变化"""
+    return _market_open() or "-USD" in symbol or symbol.endswith("=X")
+
+
+def _valid_symbol(symbol: str) -> bool:
+    return symbol in ("^NDX", "^GSPC") or bool(SYMBOL_PATTERN.fullmatch(symbol))
 
 
 async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
@@ -111,7 +126,7 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
         rows.append(row)
     rows = sorted({row["date"]: row for row in rows}.values(), key=lambda row: row["date"])
     if daily:
-        today = datetime.now(ZoneInfo("America/New_York")).date()
+        today = datetime.now(market_zone).date()
         rows = [row for row in rows if row["date"] <= today.isoformat()]
         if period in ("1d", "5d"):
             rows = rows[-(1 if period == "1d" else 5):]
@@ -136,7 +151,7 @@ async def _history(symbol: str, period: str, interval: str = "1d"):
     if period not in PERIOD_DAYS:
         raise ValueError("Unsupported period")
     symbol = symbol.upper()
-    if symbol != "^NDX" and not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}(?:=X)?", symbol):
+    if not _valid_symbol(symbol):
         raise ValueError("Invalid symbol")
 
     cached = await cache.get(kline_key(symbol, period, interval))
@@ -145,15 +160,20 @@ async def _history(symbol: str, period: str, interval: str = "1d"):
 
     today = datetime.now(ZoneInfo("America/New_York")).date()
     stale_limit = (today - timedelta(days=3)).isoformat()
-    is_live = _market_open() or "-USD" in symbol or symbol.endswith("=X")
-    ttl_short = 30 if is_live else settings.redis_ttl_short
-    ttl_long = 60 if is_live else settings.redis_ttl_long
+    is_live = _is_live(symbol)
+    ttl_short = LIVE_TTL if is_live else settings.redis_ttl_short
+    ttl_long = LIVE_TTL if is_live else settings.redis_ttl_long
     daily = interval == "1d"
 
     if daily and not is_live and period in TINY_PERIODS:
         db_rows = await load_latest(symbol, 5)
         needed = 1 if period == "1d" else 5
-        if db_rows and db_rows[-1]["date"] >= stale_limit and len(db_rows) >= needed:
+        if (
+            db_rows
+            and db_rows[-1]["date"] >= stale_limit
+            and _final_dates.get(symbol) == db_rows[-1]["date"]
+            and len(db_rows) >= needed
+        ):
             rows = _clip(db_rows, period)
             if rows:
                 await cache.set(kline_key(symbol, period, interval), rows, ttl_short)
@@ -164,7 +184,12 @@ async def _history(symbol: str, period: str, interval: str = "1d"):
         covered = db_rows and db_rows[0]["date"] <= start
         if period == "max":
             covered = bool(db_rows and len(db_rows) >= 1500)
-        if db_rows and db_rows[-1]["date"] >= stale_limit and covered:
+        if (
+            db_rows
+            and db_rows[-1]["date"] >= stale_limit
+            and _final_dates.get(symbol) == db_rows[-1]["date"]
+            and covered
+        ):
             await cache.set(kline_key(symbol, period, interval), db_rows, ttl_long)
             return db_rows, None
 
@@ -186,6 +211,8 @@ async def _history(symbol: str, period: str, interval: str = "1d"):
 
     if daily:
         await upsert_rows(symbol, rows)
+        if not is_live:
+            _final_dates[symbol] = rows[-1]["date"]
     ttl = ttl_short if period in SHORT_PERIODS else ttl_long
     await cache.set(kline_key(symbol, period, interval), rows, ttl)
     return rows, metadata
@@ -217,8 +244,58 @@ async def get_stock_data(symbol: str, period: str = "1mo", interval: str = "1d")
     return rows
 
 
+async def _fetch_spark(symbols: list[str], period: str) -> dict[str, list[dict]]:
+    """一次请求获取多个标的的日线收盘价（行只含 date/close）"""
+    response = await _client.get(
+        SPARK_URL,
+        params={"symbols": ",".join(symbols), "range": period, "interval": "1d"},
+    )
+    response.raise_for_status()
+    wanted = set(symbols)
+    result = {}
+    for item in response.json()["spark"]["result"] or []:
+        data = item["response"][0]
+        meta = data["meta"]
+        symbol = str(item.get("symbol", "")).upper()
+        if symbol not in wanted or meta.get("dataGranularity") != "1d":
+            continue
+        zone = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
+        today = datetime.now(zone).date().isoformat()
+        closes = data["indicators"]["quote"][0].get("close") or []
+        rows = {}
+        for timestamp, close in zip(data.get("timestamp") or [], closes):
+            if timestamp is None or close is None or not math.isfinite(close) or close <= 0:
+                continue
+            date = datetime.fromtimestamp(timestamp, zone).date().isoformat()
+            if date <= today:
+                rows[date] = {"date": date, "close": float(close)}
+        if rows:
+            result[symbol] = [rows[date] for date in sorted(rows)]
+    return result
+
+
 async def get_quotes_batch(symbols: list[str], period: str = "5d"):
     """批量获取多只股票最近行情，返回 {symbol: rows}"""
+    quotes = {}
+    if period in SHORT_PERIODS:
+        missing = []
+        for symbol in filter(_valid_symbol, symbols):
+            cached = await cache.get(quote_key(symbol, period))
+            if cached:
+                quotes[symbol] = cached
+            else:
+                missing.append(symbol)
+        for start in range(0, len(missing), SPARK_BATCH):
+            try:
+                fetched = await _fetch_spark(missing[start:start + SPARK_BATCH], period)
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError) as exc:
+                logger.warning("Yahoo 批量行情失败，改为逐个获取: %s", exc)
+                continue
+            for symbol, rows in fetched.items():
+                quotes[symbol] = rows
+                ttl = LIVE_TTL if _is_live(symbol) else settings.redis_ttl_short
+                await cache.set(quote_key(symbol, period), rows, ttl)
+
     semaphore = asyncio.Semaphore(8)
 
     async def worker(symbol):
@@ -230,8 +307,10 @@ async def get_quotes_batch(symbols: list[str], period: str = "5d"):
                 logger.warning("批量行情获取失败 %s: %s", symbol, exc)
                 return symbol, None
 
-    results = await asyncio.gather(*(worker(s) for s in symbols))
-    return {s: r for s, r in results if r}
+    rest = [symbol for symbol in symbols if symbol not in quotes]
+    results = await asyncio.gather(*(worker(s) for s in rest))
+    quotes.update({s: r for s, r in results if r})
+    return quotes
 
 
 async def fetch_nas100_data_task():

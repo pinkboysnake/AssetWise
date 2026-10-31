@@ -127,3 +127,28 @@ export async function saveHoldings(payload) {
     throw error;
   }
 }
+
+// 保存交易策略到数据库
+export async function saveStrategies(payload) {
+  try {
+    return await request("/api/strategies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    console.error("Error saving strategies:", error);
+    throw error;
+  }
+}
+
+// 读取已保存的交易策略
+export async function fetchStrategies(symbol, period) {
+  try {
+    const query = new URLSearchParams({ symbol, period });
+    return await request(`/api/strategies?${query}`);
+  } catch (error) {
+    console.error("Error fetching strategies:", error);
+    throw error;
+  }
+}

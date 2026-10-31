@@ -134,16 +134,16 @@ docker-compose up -d
 
 ## 🔗 API 端点
 
-| 方法 | 端点                                         | 描述                             |
-| ---- | -------------------------------------------- | -------------------------------- |
-| GET  | `/api/data/nas100`                           | 最新 NAS100 指数行情             |
-| GET  | `/api/data/status`                           | 系统运行状态                     |
-| GET  | `/api/stocks/list`                           | 标的列表（成份股 + 加密货币）    |
+| 方法 | 端点                                             | 描述                           |
+| ---- | ------------------------------------------------ | ------------------------------ |
+| GET  | `/api/data/nas100`                               | 最新 NAS100 指数行情           |
+| GET  | `/api/data/status`                               | 系统运行状态                   |
+| GET  | `/api/stocks/list`                               | 标的列表（成份股 + 加密货币）  |
 | GET  | `/api/stocks/quotes?symbols=AAPL,MSFT&period=5d` | 批量最新行情（最多 50 个标的） |
-| GET  | `/api/stocks/{symbol}?period=1mo`            | 单标的历史 K 线数据              |
-| POST | `/api/stocks/fetch`                          | 手动触发全量数据抓取             |
-| GET  | `/api/holdings`                              | 获取持仓数据                     |
-| PUT  | `/api/holdings`                              | 保存持仓数据（覆盖式，跨设备）   |
+| GET  | `/api/stocks/{symbol}?period=1mo`                | 单标的历史 K 线数据            |
+| POST | `/api/stocks/fetch`                              | 手动触发全量数据抓取           |
+| GET  | `/api/holdings`                                  | 获取持仓数据                   |
+| PUT  | `/api/holdings`                                  | 保存持仓数据（覆盖式，跨设备） |
 
 **period 支持**：`1d` `5d` `1mo` `3mo` `6mo` `1y` `2y` `3y` `5y` `10y` `ytd` `max`
 
@@ -173,7 +173,8 @@ VITE_API_URL=http://localhost:8000
 ## ⏰ 定时任务与缓存策略
 
 - **定时任务**：每天美东时间 9:30 AM 自动抓取指数 + 全部成份股最新数据
-- **缓存 TTL**：盘中（美东 9:30–16:00）短 TTL 60 秒；非盘中短周期 300 秒、长周期 6 小时
+- **缓存 TTL**：盘中（美东 9:30–16:00）及加密货币 5 秒；非盘中短周期 300 秒、长周期 6 小时
+- **前端刷新**：每 10 秒刷新一次（加密货币全天刷新，页面在后台时暂停），自选行情每批最多 20 个标的一次请求
 - **降级链路**：Redis 缓存 → 数据库存量数据 → Yahoo Finance 实时抓取（失败自动回退 DB）
 
 ## 🧪 测试
@@ -185,13 +186,13 @@ python -m unittest test_tasks
 
 ## 🛠️ 技术栈
 
-| 层     | 技术                                                                      |
-| ------ | ------------------------------------------------------------------------- |
-| 前端   | Vue 3（组合式 API）、Vite、lightweight-charts、lucide-vue-next            |
-| 后端   | FastAPI、Uvicorn、httpx（异步）、APScheduler                              |
-| 存储   | SQLAlchemy Async + SQLite / MySQL、Redis 缓存（内存回退）                 |
-| 数据源 | [Yahoo Finance](https://finance.yahoo.com/) Chart API                     |
-| 部署   | Docker / Docker Compose                                                   |
+| 层     | 技术                                                           |
+| ------ | -------------------------------------------------------------- |
+| 前端   | Vue 3（组合式 API）、Vite、lightweight-charts、lucide-vue-next |
+| 后端   | FastAPI、Uvicorn、httpx（异步）、APScheduler                   |
+| 存储   | SQLAlchemy Async + SQLite / MySQL、Redis 缓存（内存回退）      |
+| 数据源 | [Yahoo Finance](https://finance.yahoo.com/) Chart API          |
+| 部署   | Docker / Docker Compose                                        |
 
 ## 📚 相关文档
 

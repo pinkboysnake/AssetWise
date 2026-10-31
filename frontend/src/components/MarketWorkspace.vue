@@ -38,11 +38,13 @@ import {
   fetchStocksList,
   fetchSystemStatus,
   saveHoldings,
+  saveStrategies,
 } from "../api/stockService";
 import { getStoredUser, logout } from "../api/authService";
 
 const names = {
   "^NDX": "纳斯达克100指数",
+  "^GSPC": "标普500指数",
   AAPL: "苹果",
   MSFT: "微软",
   NVDA: "英伟达",
@@ -83,20 +85,24 @@ const indicatorMenu = ref(null);
 const indicatorOpen = ref(false);
 const sidebar = ref(true);
 const search = ref("");
-const favoriteOnly = ref(false);
 const savedFavorites = JSON.parse(
   localStorage.getItem("assetwise.favorites") || "null",
 );
 const favorites = ref(
   Array.isArray(savedFavorites) && savedFavorites.length
     ? savedFavorites
-    : ["^NDX", "AAPL", "MSFT", "NVDA"],
+    : ["^NDX", "^GSPC", "AAPL", "MSFT", "NVDA"],
 );
 watch(
   favorites,
   (value) => localStorage.setItem("assetwise.favorites", JSON.stringify(value)),
   { deep: true },
 );
+// 一次性补入标普500，之后用户可自行移除
+if (!localStorage.getItem("assetwise.favorites.gspc")) {
+  localStorage.setItem("assetwise.favorites.gspc", "1");
+  if (!favorites.value.includes("^GSPC")) favorites.value.push("^GSPC");
+}
 const symbols = ref(["^NDX"]);
 const rows = ref([]);
 const strategyRows = ref([]);
@@ -375,10 +381,67 @@ const notice = ref("");
 const chartRef = ref(null);
 const workspace = ref(null);
 const searchInput = ref(null);
+const detailsHeight = ref(
+  Number(localStorage.getItem("assetwise.detailsHeight")) || 0,
+);
+let detailsDrag = null;
+const sidebarWidth = ref(
+  Number(localStorage.getItem("assetwise.sidebarWidth")) || 0,
+);
+let sidebarDrag = null;
+function startSidebarResize(event) {
+  sidebarDrag = {
+    x: event.clientX,
+    width: event.currentTarget.parentElement.offsetWidth,
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+function moveSidebarResize(event) {
+  if (!sidebarDrag) return;
+  const next = sidebarDrag.width + sidebarDrag.x - event.clientX;
+  const max = Math.max(240, Math.min(640, window.innerWidth * 0.5));
+  sidebarWidth.value = Math.round(Math.min(Math.max(next, 240), max));
+}
+function endSidebarResize() {
+  if (!sidebarDrag) return;
+  sidebarDrag = null;
+  localStorage.setItem("assetwise.sidebarWidth", String(sidebarWidth.value));
+}
+function resetSidebarResize() {
+  sidebarWidth.value = 0;
+  localStorage.removeItem("assetwise.sidebarWidth");
+}
+function startDetailsResize(event) {
+  const panel = event.currentTarget.parentElement;
+  detailsDrag = {
+    y: event.clientY,
+    height: panel.offsetHeight,
+    max: panel.parentElement.offsetHeight - 220,
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+function moveDetailsResize(event) {
+  if (!detailsDrag) return;
+  const next = detailsDrag.height + detailsDrag.y - event.clientY;
+  detailsHeight.value = Math.round(
+    Math.min(Math.max(next, 48), Math.max(detailsDrag.max, 48)),
+  );
+}
+function endDetailsResize() {
+  if (!detailsDrag) return;
+  detailsDrag = null;
+  localStorage.setItem("assetwise.detailsHeight", String(detailsHeight.value));
+}
+function resetDetailsResize() {
+  detailsHeight.value = 0;
+  localStorage.removeItem("assetwise.detailsHeight");
+}
 let requestId = 0;
 let disposed = false;
 let poll;
 let holdingsPoll;
+let liveRefreshing = false;
+const LIVE_REFRESH_MS = 10000;
 let noticeTimer;
 const periods = [
   { value: "1y", label: "1年" },
@@ -388,7 +451,11 @@ const periods = [
 ];
 const title = computed(() => names[symbol.value] || symbol.value);
 const ticker = (value) =>
-  ({ "^NDX": "NDX", "PEPE24478-USD": "PEPEUSDT" })[value] || value;
+  ({ "^NDX": "NDX", "^GSPC": "SPX", "PEPE24478-USD": "PEPEUSDT" })[value] ||
+  value;
+const isIndex = (value) => value.startsWith("^");
+const exchangeOf = (value) =>
+  value.endsWith("-USD") ? "CRYPTO" : value === "^GSPC" ? "S&P" : "NASDAQ";
 const number = (value, digits = 2) =>
   Number.isFinite(value)
     ? value.toLocaleString("en-US", {
@@ -422,7 +489,7 @@ const measureReturn = computed(() =>
 const filtered = computed(() =>
   symbols.value.filter(
     (value) =>
-      (!favoriteOnly.value || favorites.value.includes(value)) &&
+      (search.value.trim() || favorites.value.includes(value)) &&
       `${value} ${names[value] || ""}`
         .toLowerCase()
         .includes(search.value.toLowerCase()),
@@ -961,6 +1028,8 @@ function storeQuote(value, data) {
 }
 
 async function load(background = false) {
+  // 前台加载中不启动后台刷新，否则会作废前台请求导致 loading 卡住
+  if (background && loading.value) return;
   const current = ++requestId;
   const selected = symbol.value;
   if (!background) {
@@ -1027,9 +1096,9 @@ async function load(background = false) {
 }
 
 async function refreshQuotes() {
-  if (symbols.value.length < 2) return;
+  if (!symbols.value.length) return;
   try {
-    const quotesResponse = await fetchStockQuotes(symbols.value.slice(1));
+    const quotesResponse = await fetchStockQuotes(symbols.value);
     if (disposed) return;
     for (const [value, quote] of Object.entries(quotesResponse.quotes || {})) {
       quotes.value[value] = {
@@ -1059,6 +1128,37 @@ async function loadList() {
 
 function select(value) {
   symbol.value = value;
+}
+const strategySaveState = ref({ busy: false, text: "", error: false });
+async function saveStrategiesNow() {
+  const state = strategySaveState.value;
+  if (state.busy || !strategies.value.length) return;
+  state.busy = true;
+  state.text = "";
+  try {
+    const response = await saveStrategies({
+      symbol: symbol.value,
+      period: period.value,
+      strategies: strategies.value.map((item) => ({
+        name: item.name,
+        description: item.tag,
+        total_return: item.return,
+        profit: item.profit,
+        latest_type: item.latest?.type,
+        latest_text: item.latest?.text,
+        buys: item.buys,
+        sells: item.sells || [],
+        stats: item.stats.map(({ label, value }) => ({ label, value })),
+      })),
+    });
+    state.error = false;
+    state.text = response.message || "已保存";
+  } catch (failure) {
+    state.error = true;
+    state.text = failure.message;
+  } finally {
+    state.busy = false;
+  }
 }
 function openStrategy(item) {
   activeStrategy.value = {
@@ -1168,6 +1268,18 @@ watch(interval, () => {
 function closeIndicatorMenu(event) {
   if (!indicatorMenu.value?.contains(event.target)) indicatorOpen.value = false;
 }
+async function refreshLive() {
+  if (liveRefreshing || document.hidden) return;
+  liveRefreshing = true;
+  try {
+    await Promise.all([
+      marketOpen() || symbol.value.endsWith("-USD") ? load(true) : null,
+      refreshQuotes(),
+    ]);
+  } finally {
+    liveRefreshing = false;
+  }
+}
 onMounted(() => {
   document.addEventListener("pointerdown", closeIndicatorMenu);
   load();
@@ -1193,11 +1305,7 @@ onMounted(() => {
         };
     })
     .catch(() => {});
-  poll = setInterval(() => {
-    if (!marketOpen()) return;
-    load(true);
-    refreshQuotes();
-  }, 60000);
+  poll = setInterval(refreshLive, LIVE_REFRESH_MS);
   holdingsPoll = setInterval(() => {
     if (view.value === "holdings") loadHoldingPrices(true);
   }, 30000);
@@ -1276,8 +1384,13 @@ onUnmounted(() => {
         <Search :size="17" /><strong>{{ ticker(symbol) }}</strong
         ><ChevronDown :size="13" />
       </button>
-      <span class="toolbar-separator"></span>
-      <div class="intervals" role="group" aria-label="K线周期">
+      <span v-if="view === 'chart'" class="toolbar-separator"></span>
+      <div
+        v-if="view === 'chart'"
+        class="intervals"
+        role="group"
+        aria-label="K线周期"
+      >
         <button
           v-for="item in [
             { value: 'D', label: '日' },
@@ -1292,8 +1405,9 @@ onUnmounted(() => {
           {{ item.label }}
         </button>
       </div>
-      <span class="toolbar-separator"></span>
+      <span v-if="view === 'chart'" class="toolbar-separator"></span>
       <div
+        v-if="view === 'chart'"
         ref="indicatorMenu"
         class="indicator-menu"
         @keydown.esc="indicatorOpen = false"
@@ -1372,7 +1486,11 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <div class="workspace-body" :class="{ 'sidebar-hidden': !sidebar }">
+    <div
+      class="workspace-body"
+      :class="{ 'sidebar-hidden': !sidebar }"
+      :style="sidebarWidth ? { '--sidebar-w': `${sidebarWidth}px` } : null"
+    >
       <aside class="drawing-rail" aria-label="图表工具">
         <button
           class="icon-button"
@@ -1458,15 +1576,13 @@ onUnmounted(() => {
             <div>
               <h1>
                 {{ title
-                }}<span class="exchange">{{
-                  symbol.endsWith("-USD") ? "CRYPTO" : "NASDAQ"
-                }}</span>
+                }}<span class="exchange">{{ exchangeOf(symbol) }}</span>
               </h1>
               <p>
                 {{ ticker(symbol) }}<span>·</span>{{ intervalName
                 }}<span>·</span
                 >{{
-                  symbol === "^NDX"
+                  isIndex(symbol)
                     ? "指数 / 点"
                     : symbol.endsWith("-USD")
                       ? "加密货币 / USD"
@@ -1569,7 +1685,8 @@ onUnmounted(() => {
               class="chart-watermark"
               aria-hidden="true"
             >
-              {{ ticker(symbol) }}<span>NASDAQ · {{ intervalName }}</span>
+              {{ ticker(symbol)
+              }}<span>{{ exchangeOf(symbol) }} · {{ intervalName }}</span>
             </div>
             <div v-if="showVolume && bars.length" class="volume-legend">
               成交量 <b>{{ compact(activeBar?.volume) }}</b>
@@ -1654,6 +1771,21 @@ onUnmounted(() => {
               >基于 {{ rows.length }} 个交易日 · {{ intervalName }} ·
               仅用于研究，非投资建议</span
             >
+            <span
+              v-if="strategySaveState.text"
+              :class="strategySaveState.error ? 'negative' : 'positive'"
+              role="status"
+              >{{ strategySaveState.text }}</span
+            >
+            <button
+              class="strategy-save"
+              :disabled="
+                strategySaveState.busy || loading || !strategies.length
+              "
+              @click="saveStrategiesNow"
+            >
+              {{ strategySaveState.busy ? "保存中…" : "保存到数据库" }}
+            </button>
           </div>
           <div v-if="loading || error" class="table-message" role="status">
             {{ loading ? "正在加载行情…" : error }}
@@ -1898,7 +2030,12 @@ onUnmounted(() => {
         </div>
 
         <div class="range-toolbar">
-          <div class="range-options" role="group" aria-label="历史数据范围">
+          <div
+            v-if="view === 'chart'"
+            class="range-options"
+            role="group"
+            aria-label="历史数据范围"
+          >
             <button
               v-for="item in periods"
               :key="item.value"
@@ -1909,7 +2046,7 @@ onUnmounted(() => {
               {{ item.label }}
             </button>
           </div>
-          <ClockLabel />
+          <ClockLabel class="range-clock" />
         </div>
         <section class="market-summary">
           <div>
@@ -1934,6 +2071,17 @@ onUnmounted(() => {
       </main>
 
       <aside v-if="sidebar" class="watchlist-sidebar">
+        <div
+          class="sidebar-resize"
+          role="separator"
+          aria-orientation="vertical"
+          title="拖动调整宽度，双击恢复"
+          @pointerdown="startSidebarResize"
+          @pointermove="moveSidebarResize"
+          @pointerup="endSidebarResize"
+          @pointercancel="endSidebarResize"
+          @dblclick="resetSidebarResize"
+        ></div>
         <div class="watchlist-heading">
           <h2>自选列表 <ChevronDown :size="13" /></h2>
           <button
@@ -1943,26 +2091,6 @@ onUnmounted(() => {
             @click="focusSearch"
           >
             <Plus :size="19" />
-          </button>
-        </div>
-        <div class="watchlist-tabs">
-          <button
-            :class="{ active: !favoriteOnly }"
-            @click="
-              favoriteOnly = false;
-              search = '';
-            "
-          >
-            全部标的 <span>{{ symbols.length }}</span></button
-          ><button
-            :class="{ active: favoriteOnly }"
-            @click="
-              favoriteOnly = true;
-              search = '';
-            "
-          >
-            <Star :size="12" />已收藏
-            <span v-if="favoriteOnly">{{ favorites.length }}</span>
           </button>
         </div>
         <label class="watchlist-search"
@@ -1981,9 +2109,9 @@ onUnmounted(() => {
           </p>
           <p v-if="!filtered.length" class="list-message">
             {{
-              favoriteOnly && !search
-                ? "暂无收藏标的，点击代码旁星标可收藏"
-                : "没有匹配的标的"
+              search
+                ? "没有匹配的标的"
+                : "暂无自选标的，点击 + 搜索并点击星标添加"
             }}
           </p>
           <div
@@ -2023,18 +2151,33 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-        <section class="instrument-details">
+        <section
+          class="instrument-details"
+          :class="{ resized: detailsHeight }"
+          :style="detailsHeight ? { height: `${detailsHeight}px` } : null"
+        >
+          <div
+            class="details-resize"
+            role="separator"
+            aria-orientation="horizontal"
+            title="拖动调整高度，双击恢复"
+            @pointerdown="startDetailsResize"
+            @pointermove="moveDetailsResize"
+            @pointerup="endDetailsResize"
+            @pointercancel="endDetailsResize"
+            @dblclick="resetDetailsResize"
+          ></div>
           <div class="details-title">
             <span class="instrument-icon small">{{
               ticker(symbol).slice(0, 1)
             }}</span
             ><strong>{{ ticker(symbol) }}</strong
-            ><span>{{ symbol.endsWith("-USD") ? "CRYPTO" : "NASDAQ" }}</span>
+            ><span>{{ exchangeOf(symbol) }}</span>
           </div>
           <h2>{{ title }}</h2>
           <div class="details-price" :class="rising ? 'positive' : 'negative'">
             {{ price(latest?.close)
-            }}<small>{{ symbol === "^NDX" ? "点" : "USD" }}</small>
+            }}<small>{{ isIndex(symbol) ? "点" : "USD" }}</small>
           </div>
           <div class="details-change" :class="rising ? 'positive' : 'negative'">
             {{ signed(quote?.change)
