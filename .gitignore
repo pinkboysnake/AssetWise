@@ -29,8 +29,9 @@ build/
 *.log
 logs/
 
-# 数据库
+# 数据库（AssetWise.db 为 MySQL 备份，随私有仓库同步）
 *.db
+!backend/AssetWise.db
 *.sqlite
 *.sqlite3
 
@@ -41,6 +42,3 @@ Thumbs.db
 # 临时文件
 *.tmp
 .cache/
-
-# 个人账单数据
-/data/
