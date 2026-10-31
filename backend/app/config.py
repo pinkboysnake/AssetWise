@@ -45,6 +45,8 @@ class Settings(BaseSettings):
         "AMGN", "PEP", "TEAM", "TXN", "CHTR",
         "REGN", "ABNB", "MELI", "CDNS", "ISRG",
         "BTC-USD", "ETH-USD", "SOL-USD", "DOGE-USD", "PEPE24478-USD",
+        "RWUSD-USD", "^IRX", "^FVX", "^TNX", "^TYX",
+        "^FTSE", "^N225", "^KS11",
     ]
     
     class Config:

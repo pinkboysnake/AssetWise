@@ -86,6 +86,19 @@ class Strategy(Base):
     )
 
 
+class Bill(Base):
+    __tablename__ = "bills"
+
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+    source_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=text("CURRENT_TIMESTAMP"),
+        onupdate=text("CURRENT_TIMESTAMP"),
+    )
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -346,6 +359,56 @@ async def load_strategies(symbol: str | None = None, period: str | None = None):
             return rows
 
     return await _with_fallback(query)
+
+
+async def save_bill(month: str, data: dict, source_name: str | None):
+    """按月份覆盖保存解析后的账单"""
+    async with Session() as session:
+        await session.execute(text("DELETE FROM bills WHERE month = :month"), {"month": month})
+        await session.execute(
+            text(
+                "INSERT INTO bills (month, data, source_name) "
+                "VALUES (:month, :data, :source_name)"
+            ),
+            {
+                "month": month,
+                "data": json.dumps(data, ensure_ascii=False),
+                "source_name": source_name,
+            },
+        )
+        await session.commit()
+
+
+async def load_bills() -> list[dict]:
+    """读取全部账单，按月份倒序"""
+
+    async def query(factory):
+        async with factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT month, data, source_name, updated_at FROM bills "
+                    "ORDER BY month DESC"
+                )
+            )
+            rows = []
+            for row in result.mappings().all():
+                item = dict(row)
+                if isinstance(item["data"], str):
+                    item["data"] = json.loads(item["data"])
+                item["updated_at"] = str(item["updated_at"])
+                rows.append(item)
+            return rows
+
+    return await _with_fallback(query)
+
+
+async def delete_bill(month: str) -> int:
+    async with Session() as session:
+        result = await session.execute(
+            text("DELETE FROM bills WHERE month = :month"), {"month": month}
+        )
+        await session.commit()
+        return result.rowcount
 
 
 async def load_user(username: str) -> dict | None:

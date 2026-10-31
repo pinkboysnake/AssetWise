@@ -94,7 +94,7 @@ async def health_check():
 
 
 # 导入路由
-from app.routers import auth, data, holdings, stocks, strategies
+from app.routers import auth, bills, data, holdings, stocks, strategies, treasury
 from app.security import get_current_user
 
 app.include_router(auth.router)
@@ -102,6 +102,8 @@ app.include_router(data.router, dependencies=[Depends(get_current_user)])
 app.include_router(stocks.router, dependencies=[Depends(get_current_user)])
 app.include_router(holdings.router, dependencies=[Depends(get_current_user)])
 app.include_router(strategies.router, dependencies=[Depends(get_current_user)])
+app.include_router(bills.router, dependencies=[Depends(get_current_user)])
+app.include_router(treasury.router, dependencies=[Depends(get_current_user)])
 
 
 if __name__ == "__main__":

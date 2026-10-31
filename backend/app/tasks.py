@@ -69,7 +69,9 @@ def _is_live(symbol: str) -> bool:
 
 
 def _valid_symbol(symbol: str) -> bool:
-    return symbol in ("^NDX", "^GSPC") or bool(SYMBOL_PATTERN.fullmatch(symbol))
+    return symbol in (
+        "^NDX", "^GSPC", "^IRX", "^FVX", "^TNX", "^TYX", "^FTSE", "^N225", "^KS11",
+    ) or bool(SYMBOL_PATTERN.fullmatch(symbol))
 
 
 async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):

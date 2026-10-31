@@ -7,13 +7,17 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 async function request(path, options = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    options.timeout ?? 20000,
+  );
+  const { timeout: _timeout, ...fetchOptions } = options;
   const headers = { ...(options.headers || {}) };
   const token = getToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
+      ...fetchOptions,
       headers,
       signal: controller.signal,
     });
@@ -151,4 +155,50 @@ export async function fetchStrategies(symbol, period) {
     console.error("Error fetching strategies:", error);
     throw error;
   }
+}
+
+// 读取已保存的月度账单
+export const fetchBills = () => request("/api/bills");
+
+export const fetchTreasury = () => request("/api/treasury", { timeout: 40000 });
+
+// 上传账单截图，服务端 OCR 解析后入库（首次加载模型较慢）
+export function uploadBill(file) {
+  const form = new FormData();
+  form.append("file", file);
+  return request("/api/bills/upload", {
+    method: "POST",
+    body: form,
+    timeout: 120000,
+  });
+}
+
+export const deleteBill = (month) =>
+  request(`/api/bills/${month}`, { method: "DELETE" });
+
+// 导入 Excel（按月份覆盖）
+export function importBillsExcel(file) {
+  const form = new FormData();
+  form.append("file", file);
+  return request("/api/bills/import", {
+    method: "POST",
+    body: form,
+    timeout: 60000,
+  });
+}
+
+// 导出全部账单为 Excel Blob
+export async function exportBillsExcel() {
+  const token = getToken();
+  const response = await fetch(`${API_BASE_URL}/api/bills/export`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) {
+    if (response.status === 401) {
+      clearSession();
+      window.dispatchEvent(new CustomEvent("aw:auth-change"));
+    }
+    throw new Error(`导出失败 (${response.status})`);
+  }
+  return response.blob();
 }

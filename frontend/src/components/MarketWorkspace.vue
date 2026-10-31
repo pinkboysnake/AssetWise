@@ -9,6 +9,7 @@ import {
   ChevronDown,
   Crosshair,
   Expand,
+  Landmark,
   Layers,
   LoaderCircle,
   Maximize,
@@ -16,6 +17,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  Receipt,
   RefreshCw,
   Ruler,
   Search,
@@ -29,6 +31,8 @@ import {
 } from "lucide-vue-next";
 import CandleChart from "./CandleChart.vue";
 import ClockLabel from "./ClockLabel.vue";
+import BillAnalysis from "./BillAnalysis.vue";
+import TreasuryYields from "./TreasuryYields.vue";
 import HoldingsPie from "./HoldingsPie.vue";
 import {
   fetchHoldings,
@@ -45,6 +49,13 @@ import { getStoredUser, logout } from "../api/authService";
 const names = {
   "^NDX": "纳斯达克100指数",
   "^GSPC": "标普500指数",
+  "^IRX": "美债13周收益率",
+  "^FVX": "美债5年收益率",
+  "^TNX": "美债10年收益率",
+  "^TYX": "美债30年收益率",
+  "^FTSE": "英国富时100指数 (UK100)",
+  "^N225": "日经225指数",
+  "^KS11": "韩国KOSPI指数",
   AAPL: "苹果",
   MSFT: "微软",
   NVDA: "英伟达",
@@ -68,12 +79,16 @@ const names = {
   "DOGE-USD": "狗狗币",
   "PEPE24478-USD": "Pepe",
   "USDT-USD": "泰达币",
+  "RWUSD-USD": "RWUSD",
 };
 const symbol = ref("^NDX");
 const period = ref("1y");
 const interval = ref("D");
 const theme = ref("dark");
 const view = ref("chart");
+const pageView = computed(
+  () => view.value === "bill" || view.value === "treasury",
+);
 const activeStrategy = ref(null);
 const measureMode = ref(false);
 const measureResult = ref(null);
@@ -102,6 +117,21 @@ watch(
 if (!localStorage.getItem("assetwise.favorites.gspc")) {
   localStorage.setItem("assetwise.favorites.gspc", "1");
   if (!favorites.value.includes("^GSPC")) favorites.value.push("^GSPC");
+}
+// 一次性补入美债收益率
+if (!localStorage.getItem("assetwise.favorites.treasury")) {
+  localStorage.setItem("assetwise.favorites.treasury", "1");
+  for (const code of ["^IRX", "^FVX", "^TNX", "^TYX"])
+    if (!favorites.value.includes(code)) favorites.value.push(code);
+}
+if (!localStorage.getItem("assetwise.favorites.rwusd")) {
+  localStorage.setItem("assetwise.favorites.rwusd", "1");
+  if (!favorites.value.includes("RWUSD-USD")) favorites.value.push("RWUSD-USD");
+}
+if (!localStorage.getItem("assetwise.favorites.asia-uk")) {
+  localStorage.setItem("assetwise.favorites.asia-uk", "1");
+  for (const code of ["^FTSE", "^N225", "^KS11"])
+    if (!favorites.value.includes(code)) favorites.value.push(code);
 }
 const symbols = ref(["^NDX"]);
 const rows = ref([]);
@@ -399,6 +429,16 @@ function startSidebarResize(event) {
 function moveSidebarResize(event) {
   if (!sidebarDrag) return;
   const next = sidebarDrag.width + sidebarDrag.x - event.clientX;
+  if (next < 160) {
+    sidebarDrag = null;
+    sidebar.value = false;
+    if (sidebarWidth.value)
+      localStorage.setItem(
+        "assetwise.sidebarWidth",
+        String(sidebarWidth.value),
+      );
+    return;
+  }
   const max = Math.max(240, Math.min(640, window.innerWidth * 0.5));
   sidebarWidth.value = Math.round(Math.min(Math.max(next, 240), max));
 }
@@ -455,7 +495,19 @@ const ticker = (value) =>
   value;
 const isIndex = (value) => value.startsWith("^");
 const exchangeOf = (value) =>
-  value.endsWith("-USD") ? "CRYPTO" : value === "^GSPC" ? "S&P" : "NASDAQ";
+  value.endsWith("-USD")
+    ? "CRYPTO"
+    : ["^IRX", "^FVX", "^TNX", "^TYX"].includes(value)
+      ? "US Treasury"
+      : value === "^FTSE"
+        ? "LSE"
+        : value === "^N225"
+          ? "JPX"
+          : value === "^KS11"
+            ? "KRX"
+            : value === "^GSPC"
+              ? "S&P"
+              : "NASDAQ";
 const number = (value, digits = 2) =>
   Number.isFinite(value)
     ? value.toLocaleString("en-US", {
@@ -1347,6 +1399,15 @@ onUnmounted(() => {
         <button :class="{ active: view === 'data' }" @click="view = 'data'">
           <Table2 :size="16" />历史数据
         </button>
+        <button :class="{ active: view === 'bill' }" @click="view = 'bill'">
+          <Receipt :size="16" />账单分析
+        </button>
+        <button
+          :class="{ active: view === 'treasury' }"
+          @click="view = 'treasury'"
+        >
+          <Landmark :size="16" />美债收益率
+        </button>
       </nav>
       <div class="header-right">
         <span class="connection"
@@ -1379,7 +1440,7 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <div class="chart-toolbar">
+    <div v-show="!pageView" class="chart-toolbar">
       <button class="symbol-picker" title="搜索标的" @click="focusSearch">
         <Search :size="17" /><strong>{{ ticker(symbol) }}</strong
         ><ChevronDown :size="13" />
@@ -1486,7 +1547,11 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <BillAnalysis v-if="view === 'bill'" />
+    <TreasuryYields v-if="view === 'treasury'" />
+
     <div
+      v-show="!pageView"
       class="workspace-body"
       :class="{ 'sidebar-hidden': !sidebar }"
       :style="sidebarWidth ? { '--sidebar-w': `${sidebarWidth}px` } : null"
@@ -2031,7 +2096,7 @@ onUnmounted(() => {
 
         <div class="range-toolbar">
           <div
-            v-if="view === 'chart'"
+            v-if="view === 'chart' || view === 'strategy'"
             class="range-options"
             role="group"
             aria-label="历史数据范围"
@@ -2070,12 +2135,22 @@ onUnmounted(() => {
         </section>
       </main>
 
+      <button
+        v-if="!sidebar"
+        class="sidebar-reveal"
+        title="展开自选列表"
+        aria-label="展开自选列表"
+        @click="sidebar = true"
+      >
+        <PanelRightOpen :size="14" />
+      </button>
+
       <aside v-if="sidebar" class="watchlist-sidebar">
         <div
           class="sidebar-resize"
           role="separator"
           aria-orientation="vertical"
-          title="拖动调整宽度，双击恢复"
+          title="拖动调整宽度，拖到最右折叠，双击恢复"
           @pointerdown="startSidebarResize"
           @pointermove="moveSidebarResize"
           @pointerup="endSidebarResize"
@@ -2209,7 +2284,7 @@ onUnmounted(() => {
         </section>
       </aside>
     </div>
-    <footer class="status-bar">
+    <footer v-show="!pageView" class="status-bar">
       <span
         ><i :class="{ online: connected }"></i
         >{{ connected ? "后端服务已连接" : "后端未连接" }}</span
