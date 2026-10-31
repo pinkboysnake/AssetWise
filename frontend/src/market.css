@@ -176,7 +176,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .table-message { padding: 40px 0; text-align: center; color: var(--muted); }
 .strategy-view { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 16px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .strategy-heading { display: flex; align-items: baseline; justify-content: flex-end; gap: 12px; padding: 10px 0 14px; }
-.strategy-heading h2 { font-size: 12px; font-weight: 500; margin-right: auto; }
+.strategy-heading h2 { font-size: 12px; font-weight: 500; }
+.strategy-filter { align-self: center; margin-right: auto; padding: 3px 6px; font-size: 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
+.strategy-filter:hover, .strategy-filter:focus-visible { border-color: var(--accent); }
 .strategy-heading span { color: var(--muted); font-size: 9px; }
 .strategy-heading span.positive { color: var(--green); }
 .strategy-heading span.negative { color: var(--red); }
@@ -184,9 +186,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .strategy-save:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .strategy-save:disabled { opacity: .5; cursor: not-allowed; }
 .strategy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
-.strategy-group { margin-bottom: 18px; }
-.strategy-group-title { margin: 0 0 10px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.strategy-group-badge { padding: 1px 6px; border: 1px solid var(--border); border-radius: 3px; color: var(--muted); font-size: 9px; }
 .strategy-note { margin: 0 0 12px; color: var(--muted); font-size: 10px; }
+.strategy-grid + .strategy-note { margin-top: 14px; }
 .strategy-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 13px; cursor: pointer; }
 .strategy-card:hover, .strategy-card:focus-visible { border-color: var(--accent); }
 .strategy-card-active { border-color: var(--accent); }

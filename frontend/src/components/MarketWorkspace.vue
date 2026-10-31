@@ -46,7 +46,6 @@ import {
 } from "../api/stockService";
 import { getStoredUser, logout } from "../api/authService";
 import {
-  STRATEGY_GROUPS,
   buildExtraStrategies,
   cleanRows,
   referenceSymbols,
@@ -737,7 +736,7 @@ const strategies = computed(() => {
           className: (dcaReturn || 0) >= 0 ? "positive" : "negative",
         },
         {
-          label: "挣了多少钱",
+          label: "总收益",
           value: Number.isFinite(dcaProfit) ? `${signed(dcaProfit)} 元` : "—",
           className: (dcaProfit || 0) >= 0 ? "positive" : "negative",
         },
@@ -822,7 +821,7 @@ const strategies = computed(() => {
           className: (strategyReturn || 0) >= 0 ? "positive" : "negative",
         },
         {
-          label: "挣了多少钱",
+          label: "总收益",
           value: Number.isFinite(profit) ? `${signed(profit)} 元` : "—",
           className: (profit || 0) >= 0 ? "positive" : "negative",
         },
@@ -891,7 +890,7 @@ const strategies = computed(() => {
         className: regularReturn >= 0 ? "positive" : "negative",
       },
       {
-        label: "挣了多少钱",
+        label: "总收益",
         value: `${signed(regularProfit)} 元`,
         className: regularProfit >= 0 ? "positive" : "negative",
       },
@@ -929,16 +928,18 @@ const strategies = computed(() => {
     }),
   ];
 });
-const strategyGroups = computed(() =>
-  STRATEGY_GROUPS.map((name) => ({
-    name,
-    items: strategies.value
-      .filter((item) => item.group === name)
-      .sort(
-        (left, right) =>
-          (right.profit ?? -Infinity) - (left.profit ?? -Infinity),
-      ),
-  })).filter((group) => group.items.length),
+const strategyGroup = ref("");
+const strategyGroupOptions = computed(() => [
+  ...new Set(strategies.value.map((item) => item.group)),
+]);
+const rankedStrategies = computed(() =>
+  strategies.value
+    .filter(
+      (item) => !strategyGroup.value || item.group === strategyGroup.value,
+    )
+    .sort(
+      (left, right) => (right.return ?? -Infinity) - (left.return ?? -Infinity),
+    ),
 );
 const referenceMissing = computed(() =>
   referenceSymbols(symbol.value).some(
@@ -1092,7 +1093,7 @@ const btcStrategy = computed(() => {
         className: (strategyReturn || 0) >= 0 ? "positive" : "negative",
       },
       {
-        label: "挣了多少钱",
+        label: "总收益",
         value: Number.isFinite(profit) ? `${signed(profit)} 元` : "—",
         className: (profit || 0) >= 0 ? "positive" : "negative",
       },
@@ -1884,6 +1885,20 @@ onUnmounted(() => {
         <div v-else-if="view === 'strategy'" class="strategy-view">
           <div class="strategy-heading">
             <h2>交易策略</h2>
+            <select
+              v-model="strategyGroup"
+              class="strategy-filter"
+              aria-label="策略类型"
+            >
+              <option value="">全部类型</option>
+              <option
+                v-for="group in strategyGroupOptions"
+                :key="group"
+                :value="group"
+              >
+                {{ group }}
+              </option>
+            </select>
             <span
               >基于 {{ rows.length }} 个交易日 · {{ intervalName }} ·
               仅用于研究，非投资建议</span
@@ -1918,63 +1933,64 @@ onUnmounted(() => {
             <p v-if="referenceMissing" class="strategy-note">
               参考指数数据未就绪（加载中或失败），配对、轮动、双动量与因子策略暂缺
             </p>
-            <section
-              v-for="group in strategyGroups"
-              :key="group.name"
-              class="strategy-group"
+            <div
+              v-if="!rankedStrategies.length"
+              class="table-message"
+              role="status"
             >
-              <h3 class="strategy-group-title">{{ group.name }}</h3>
-              <div class="strategy-grid">
-                <section
-                  v-for="item in group.items"
-                  :key="item.name"
-                  class="strategy-card"
-                  :class="{
-                    'strategy-card-active': activeStrategy?.name === item.name,
-                  }"
-                  role="button"
-                  tabindex="0"
-                  title="点击在行情图表查看标记位置"
-                  @click="openStrategy(item)"
-                  @keydown.enter.prevent="openStrategy(item)"
-                >
-                  <header>
-                    <h3>{{ item.name }}</h3>
-                    <span class="strategy-tag">{{ item.tag }}</span>
-                    <strong
-                      :class="
-                        item.latest.type === 'buy'
-                          ? 'positive'
-                          : item.latest.type === 'sell'
-                            ? 'negative'
-                            : ''
-                      "
-                      >{{ item.latest.text }}</strong
-                    >
-                  </header>
-                  <dl class="strategy-stats">
-                    <div v-for="stat in item.stats" :key="stat.label">
-                      <dt>{{ stat.label }}</dt>
-                      <dd :class="stat.className">{{ stat.value }}</dd>
-                    </div>
-                  </dl>
-                  <div v-if="item.rows.length" class="strategy-signals">
-                    <div
-                      v-for="row in item.rows"
-                      :key="`${row.left}-${row.center}`"
-                      class="signal-row"
-                    >
-                      <span>{{ row.left }}</span
-                      ><b :class="row.centerClass">{{ row.center }}</b
-                      ><span :class="row.rightClass">{{ row.right }}</span>
-                    </div>
+              该类型暂无可用策略
+            </div>
+            <div class="strategy-grid">
+              <section
+                v-for="item in rankedStrategies"
+                :key="item.name"
+                class="strategy-card"
+                :class="{
+                  'strategy-card-active': activeStrategy?.name === item.name,
+                }"
+                role="button"
+                tabindex="0"
+                title="点击在行情图表查看标记位置"
+                @click="openStrategy(item)"
+                @keydown.enter.prevent="openStrategy(item)"
+              >
+                <header>
+                  <h3>{{ item.name }}</h3>
+                  <span class="strategy-group-badge">{{ item.group }}</span>
+                  <span class="strategy-tag">{{ item.tag }}</span>
+                  <strong
+                    :class="
+                      item.latest.type === 'buy'
+                        ? 'positive'
+                        : item.latest.type === 'sell'
+                          ? 'negative'
+                          : ''
+                    "
+                    >{{ item.latest.text }}</strong
+                  >
+                </header>
+                <dl class="strategy-stats">
+                  <div v-for="stat in item.stats" :key="stat.label">
+                    <dt>{{ stat.label }}</dt>
+                    <dd :class="stat.className">{{ stat.value }}</dd>
                   </div>
-                  <footer class="strategy-card-hint">
-                    点击查看该策略在蜡烛图上的买卖标记 →
-                  </footer>
-                </section>
-              </div>
-            </section>
+                </dl>
+                <div v-if="item.rows.length" class="strategy-signals">
+                  <div
+                    v-for="row in item.rows"
+                    :key="`${row.left}-${row.center}`"
+                    class="signal-row"
+                  >
+                    <span>{{ row.left }}</span
+                    ><b :class="row.centerClass">{{ row.center }}</b
+                    ><span :class="row.rightClass">{{ row.right }}</span>
+                  </div>
+                </div>
+                <footer class="strategy-card-hint">
+                  点击查看该策略在蜡烛图上的买卖标记 →
+                </footer>
+              </section>
+            </div>
             <p class="strategy-note">
               价值、质量等基本面因子，以及事件驱动、套利、做市与高频策略需要财报、事件或盘口数据，当前数据源无法回测。回测按收盘价成交，不计手续费与滑点，现金不计息。
             </p>

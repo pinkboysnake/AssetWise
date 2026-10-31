@@ -15,15 +15,6 @@ const LABELS = {
   "ETH-USD": "以太坊",
 };
 
-export const STRATEGY_GROUPS = [
-  "定投类",
-  "趋势类",
-  "均值回归类",
-  "动量与轮动类",
-  "仓位管理类",
-  "因子类",
-];
-
 const isYield = (symbol) => YIELDS.includes(symbol);
 
 export function pairBenchmark(symbol) {
@@ -82,7 +73,7 @@ const statReturn = (value, label = "策略收益") => ({
   className: tone(value),
 });
 const statProfit = (value) => ({
-  label: "挣了多少钱",
+  label: "总收益",
   value: yuan(value),
   className: tone(value),
 });
