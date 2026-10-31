@@ -154,7 +154,7 @@ docker-compose up -d
 ```env
 APP_NAME="AssetWise"
 DEBUG=True
-DATABASE_URL="sqlite+aiosqlite:///./nas100.db"   # MySQL: mysql+aiomysql://user:pass@host:3306/db
+DATABASE_URL="sqlite+aiosqlite:///./AssetWise.db"   # MySQL: mysql+aiomysql://user:pass@host:3306/db
 REDIS_URL="redis://localhost:6379/0"
 REDIS_TTL_SHORT=300     # 短周期缓存秒数（1d/5d/1mo）
 REDIS_TTL_LONG=21600    # 长周期缓存秒数（3mo+）

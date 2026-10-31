@@ -8,7 +8,9 @@ class Settings(BaseSettings):
     debug: bool = True
     
     # 数据库配置 (支持 MySQL: mysql+aiomysql://user:pass@host:3306/db)
-    database_url: str = "sqlite+aiosqlite:///./nas100.db"
+    database_url: str = "sqlite+aiosqlite:///./AssetWise.db"
+    # 备用 MySQL：主库为 SQLite 且无数据时才读取，留空则不启用
+    mysql_url: str = ""
     
     # Redis 缓存配置
     redis_url: str = "redis://localhost:6379/0"

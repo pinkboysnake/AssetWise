@@ -1,4 +1,4 @@
-"""一次性迁移脚本：将 SQLite (nas100.db) 存量数据迁移到 MySQL
+"""一次性迁移脚本：将 SQLite (AssetWise.db) 存量数据迁移到 MySQL
 
 用法（在 backend 目录下执行）:
     venv\\Scripts\\python.exe migrate_to_mysql.py
@@ -20,7 +20,7 @@ from app.database import init_db, save_holdings, upsert_rows
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("migrate")
 
-SQLITE_PATH = "nas100.db"
+SQLITE_PATH = "AssetWise.db"
 
 
 async def migrate_users(rows):

@@ -66,7 +66,7 @@ cp .env.example .env
 ```
 APP_NAME=AssetWise
 DEBUG=True
-DATABASE_URL=sqlite+aiosqlite:///./nas100.db
+DATABASE_URL=sqlite+aiosqlite:///./AssetWise.db
 API_HOST=0.0.0.0
 API_PORT=8000
 FRONTEND_URL=http://localhost:5173
@@ -275,7 +275,7 @@ sudo systemctl enable nas100-backend
 | --------------- | ----------- | ------------------------------- |
 | `APP_NAME`      | 应用名称    | AssetWise             |
 | `DEBUG`         | 调试模式    | True                            |
-| `DATABASE_URL`  | 数据库连接  | sqlite+aiosqlite:///./nas100.db |
+| `DATABASE_URL`  | 数据库连接  | sqlite+aiosqlite:///./AssetWise.db |
 | `API_HOST`      | API监听地址 | 0.0.0.0                         |
 | `API_PORT`      | API端口     | 8000                            |
 | `FRONTEND_URL`  | 前端URL     | http://localhost:5173           |
@@ -291,7 +291,7 @@ sudo systemctl enable nas100-backend
 
 ### SQLite (默认)
 
-- 位置: `backend/nas100.db`
+- 位置: `backend/AssetWise.db`
 - 无需额外配置
 
 ### PostgreSQL

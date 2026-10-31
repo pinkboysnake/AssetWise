@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 engine = None
 Session = None
 dialect = "sqlite"
+mysql_engine = None
+MysqlSession = None
 
 # 价格 / 金额统一精度：DECIMAL(24,10)（支持 BTC 大额价格与 PEPE 等小数价格）
 PRICE_DECIMAL = Numeric(24, 10, asdecimal=False)
@@ -100,10 +102,45 @@ class User(Base):
     )
 
 
+def _make_engine(url: str):
+    pool_options = {} if url.startswith("sqlite") else {"pool_size": 5, "max_overflow": 10}
+    return create_async_engine(url, pool_pre_ping=True, **pool_options)
+
+
+async def _init_mysql_fallback():
+    global mysql_engine, MysqlSession
+    url = settings.mysql_url
+    if not url or dialect == "mysql":
+        return
+    candidate = _make_engine(url)
+    try:
+        async with candidate.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.warning("备用 MySQL 连接失败(%s)，已禁用回退读取", exc)
+        await candidate.dispose()
+        return
+    mysql_engine = candidate
+    MysqlSession = async_sessionmaker(candidate, expire_on_commit=False)
+    logger.info("备用 MySQL 已连接: %s", url.split("@")[-1] if "@" in url else url)
+
+
+async def _with_fallback(query):
+    """先查主库（SQLite），无数据且已配置备用 MySQL 时再查 MySQL"""
+    result = await query(Session)
+    if any(result) or MysqlSession is None:
+        return result
+    try:
+        return await query(MysqlSession)
+    except Exception as exc:
+        logger.warning("MySQL 回退读取失败: %s", exc)
+        return result
+
+
 async def init_db():
     global engine, Session, dialect
     url = settings.database_url
-    engine = create_async_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=10)
+    engine = _make_engine(url)
     dialect = engine.dialect.name
     try:
         async with engine.begin() as conn:
@@ -111,11 +148,12 @@ async def init_db():
             await conn.execute(text("SELECT 1"))
         logger.info("数据库已连接: %s", url.split("@")[-1] if "@" in url else url)
         Session = async_sessionmaker(engine, expire_on_commit=False)
+        await _init_mysql_fallback()
         return True
     except Exception as exc:
         logger.warning("数据库 %s 连接失败(%s)，回退到 SQLite", url, exc)
         await engine.dispose()
-        engine = create_async_engine("sqlite+aiosqlite:///./nas100.db")
+        engine = create_async_engine("sqlite+aiosqlite:///./AssetWise.db")
         dialect = engine.dialect.name
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -126,6 +164,8 @@ async def init_db():
 async def close_db():
     if engine:
         await engine.dispose()
+    if mysql_engine:
+        await mysql_engine.dispose()
 
 
 def rows_to_dict(rows) -> list[dict]:
@@ -144,33 +184,38 @@ def rows_to_dict(rows) -> list[dict]:
 
 
 async def load_rows(symbol: str, start: str | None = None, limit: int | None = None):
-    """从数据库读取行情，按日期升序返回"""
-    async with Session() as session:
-        result = await session.execute(
-            text(
-                "SELECT `date`, `open`, `high`, `low`, `close`, volume "
-                "FROM daily_ohlcv "
-                "WHERE symbol = :symbol AND (:start IS NULL OR `date` >= :start) "
-                "ORDER BY `date` ASC"
-                + (" LIMIT :limit" if limit else "")
-            ),
-            {"symbol": symbol, "start": start, "limit": limit},
-        )
-        return rows_to_dict(result.mappings().all())
+    """读取行情（SQLite 优先，无数据回退 MySQL），按日期升序返回"""
+    async def query(factory):
+        async with factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT `date`, `open`, `high`, `low`, `close`, volume "
+                    "FROM daily_ohlcv "
+                    "WHERE symbol = :symbol AND (:start IS NULL OR `date` >= :start) "
+                    "ORDER BY `date` ASC"
+                    + (" LIMIT :limit" if limit else "")
+                ),
+                {"symbol": symbol, "start": start, "limit": limit},
+            )
+            return rows_to_dict(result.mappings().all())
+
+    return await _with_fallback(query)
 
 
 async def load_latest(symbol: str, count: int = 10):
-    async with Session() as session:
-        result = await session.execute(
-            text(
-                "SELECT `date`, `open`, `high`, `low`, `close`, volume "
-                "FROM daily_ohlcv "
-                "WHERE symbol = :symbol ORDER BY `date` DESC LIMIT :count"
-            ),
-            {"symbol": symbol, "count": count},
-        )
-        rows = rows_to_dict(result.mappings().all())
-        return list(reversed(rows))
+    async def query(factory):
+        async with factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT `date`, `open`, `high`, `low`, `close`, volume "
+                    "FROM daily_ohlcv "
+                    "WHERE symbol = :symbol ORDER BY `date` DESC LIMIT :count"
+                ),
+                {"symbol": symbol, "count": count},
+            )
+            return list(reversed(rows_to_dict(result.mappings().all())))
+
+    return await _with_fallback(query)
 
 
 async def upsert_rows(symbol: str, rows: list[dict]):
@@ -199,19 +244,22 @@ async def upsert_rows(symbol: str, rows: list[dict]):
 
 
 async def load_holdings():
-    """读取持仓数据，返回 (数量字典, 加仓金额字典)"""
-    async with Session() as session:
-        result = await session.execute(
-            text("SELECT symbol, quantity, addition FROM holdings ORDER BY symbol")
-        )
-        quantities = {}
-        additions = {}
-        for row in result.mappings().all():
-            if row["quantity"] is not None:
-                quantities[row["symbol"]] = float(row["quantity"])
-            if row["addition"] is not None:
-                additions[row["symbol"]] = float(row["addition"])
-        return quantities, additions
+    """读取持仓数据（SQLite 优先，无数据回退 MySQL），返回 (数量字典, 加仓金额字典)"""
+    async def query(factory):
+        async with factory() as session:
+            result = await session.execute(
+                text("SELECT symbol, quantity, addition FROM holdings ORDER BY symbol")
+            )
+            quantities = {}
+            additions = {}
+            for row in result.mappings().all():
+                if row["quantity"] is not None:
+                    quantities[row["symbol"]] = float(row["quantity"])
+                if row["addition"] is not None:
+                    additions[row["symbol"]] = float(row["addition"])
+            return quantities, additions
+
+    return await _with_fallback(query)
 
 
 async def save_holdings(quantities: dict, additions: dict):
@@ -273,27 +321,31 @@ async def load_strategies(symbol: str | None = None, period: str | None = None):
         clauses.append("period = :period")
         params["period"] = period
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    async with Session() as session:
-        result = await session.execute(
-            text(
-                "SELECT symbol, period, name, description, total_return, profit, "
-                "latest_type, latest_text, buys, sells, stats, updated_at "
-                f"FROM strategies {where} ORDER BY symbol, period, profit DESC"
-            ),
-            params,
-        )
-        rows = []
-        for row in result.mappings().all():
-            item = dict(row)
-            for key in ("buys", "sells", "stats"):
-                if isinstance(item[key], str):
-                    item[key] = json.loads(item[key])
-            for key in ("total_return", "profit"):
-                if item[key] is not None:
-                    item[key] = float(item[key])
-            item["updated_at"] = str(item["updated_at"])
-            rows.append(item)
-        return rows
+
+    async def query(factory):
+        async with factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT symbol, period, name, description, total_return, profit, "
+                    "latest_type, latest_text, buys, sells, stats, updated_at "
+                    f"FROM strategies {where} ORDER BY symbol, period, profit DESC"
+                ),
+                params,
+            )
+            rows = []
+            for row in result.mappings().all():
+                item = dict(row)
+                for key in ("buys", "sells", "stats"):
+                    if isinstance(item[key], str):
+                        item[key] = json.loads(item[key])
+                for key in ("total_return", "profit"):
+                    if item[key] is not None:
+                        item[key] = float(item[key])
+                item["updated_at"] = str(item["updated_at"])
+                rows.append(item)
+            return rows
+
+    return await _with_fallback(query)
 
 
 async def load_user(username: str) -> dict | None:

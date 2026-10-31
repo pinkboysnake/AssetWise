@@ -105,7 +105,7 @@ python main.py
 ```
 APP_NAME="AssetWise"
 DEBUG=True
-DATABASE_URL="sqlite+aiosqlite:///./nas100.db"
+DATABASE_URL="sqlite+aiosqlite:///./AssetWise.db"
 API_HOST="0.0.0.0"
 API_PORT=8000
 FRONTEND_URL="http://localhost:5173"
