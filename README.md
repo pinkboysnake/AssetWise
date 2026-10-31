@@ -1,6 +1,6 @@
 # 📈 AssetWise 资产策略分析系统
 
-一个基于 **Vue 3 + FastAPI** 的全栈行情工作台：自动抓取纳斯达克100指数、成份股与主流加密货币行情，提供专业级 K 线图表、技术指标、定投策略回测与持仓分析。
+一个基于 **Vue 3 + FastAPI** 的全栈行情工作台：自动抓取纳斯达克100、标普500、成份股、主流加密货币与全球指数行情，提供 K 线图表、技术指标、定投策略回测、持仓分析、美债收益率和个人账单分析。
 
 ## ✨ 功能特性
 
@@ -18,19 +18,27 @@
   - MA20 / MA60 / MA120 跌破日定投、涨回停止
   - BTC · 156 周均线倍数定投（倍数 ≤1 日投 100 元，进入顶部区停止）
   - 统计定投收益、投入金额、定投天数等指标
+  - 策略页可切换 1年 / 3年 / 5年 / 10年 回测区间，策略结果可保存到数据库（策略表）
 - **持仓分析**
   - 输入各资产持仓数量或金额，按最新价与 USD/CNY 换算为人民币
   - 持仓金额饼图、最大持仓、加仓金额管理（数据自动保存到服务器，换设备可见）
+- **账单分析**
+  - 上传 ICOST 月度账单截图，本地 OCR（rapidocr，免费、离线）自动识别收支与类别明细并存入数据库
+  - 支出构成环形图、类别明细、花费分析（含环比）
+  - Excel 导入 / 导出：工作簿含月度汇总、类别明细、类别对比、图表分析（每月折线图、类别饼图）、每日明细（每日折线图）
+- **美债收益率**
+  - 数据来自美国财政部 CMT 收益率（FRED 公开数据）：1个月 / 3个月 / 6个月 / 1年 / 2年 / 10年
+  - 收益率曲线（最新 / 1个月前 / 1年前）、历史走势、期限利差（10Y-2Y、10Y-3M，倒挂标识）
 - **其它**
-  - 自选列表（localStorage 持久化）、标的搜索
+  - 自选列表（localStorage 持久化）、标的搜索，左侧栏可拖拽调宽、向右拖到底完全折叠，详情面板高度可拖拽
   - 深色 / 浅色主题、实时时钟
-  - 覆盖 NAS100 成份股及 BTC / ETH / SOL / DOGE / PEPE 等加密货币
+  - 覆盖 NAS100 成份股、BTC / ETH / SOL / DOGE / PEPE / RWUSD 等加密货币、标普500、美债收益率指数（^IRX / ^FVX / ^TNX / ^TYX）、富时100（UK100）、日经225、KOSPI
 
 ### API 服务（后端）
 
-- FastAPI 异步 RESTful 接口，GZip 压缩响应
+- FastAPI 异步 RESTful 接口，GZip 压缩响应，JWT + 验证码登录（除登录注册外的接口均需登录）
 - **多级缓存**：Redis（默认），连接失败自动回退进程内内存缓存
-- **数据持久化**：SQLAlchemy Async + SQLite（默认）/ MySQL，行情按日 upsert
+- **数据持久化**：SQLAlchemy Async，SQLite（`AssetWise.db`，默认优先）/ MySQL（无数据时回退），行情按日 upsert；持仓、策略、账单均入库
 - **上游降级**：Yahoo Finance 不可用时自动回退数据库存量数据
 - **数据校验**：OHLCV 合法性、有限数值、标的符号一致性校验
 - **定时任务**：APScheduler 每天美东 9:30（纳斯达克开盘）自动抓取全量数据
@@ -50,18 +58,27 @@ AssetWise/
 │       ├── config.py           # 全局配置与标的列表（NAS100 + 加密货币）
 │       ├── models.py           # Pydantic 数据模型
 │       ├── tasks.py            # Yahoo 行情抓取、校验、缓存与降级逻辑
+│       ├── treasury.py         # 美债收益率（FRED）抓取与缓存
+│       ├── bill_ocr.py         # 账单截图 OCR 解析
+│       ├── bill_excel.py       # 账单 Excel 导入 / 导出（含图表）
 │       ├── cache.py            # Redis 缓存（内存回退）
 │       ├── database.py         # 异步数据库（SQLite / MySQL）
 │       └── routers/
+│           ├── auth.py         # /api/auth/*        验证码、登录、注册
 │           ├── data.py         # /api/data/*        指数与系统状态
 │           ├── stocks.py       # /api/stocks/*      列表、批量行情、历史K线
-│           └── holdings.py     # /api/holdings      持仓数据读写（跨设备持久化）
+│           ├── holdings.py     # /api/holdings      持仓数据读写（跨设备持久化）
+│           ├── strategies.py   # /api/strategies    交易策略保存
+│           ├── bills.py        # /api/bills/*       账单上传、导入导出
+│           └── treasury.py     # /api/treasury      美债收益率
 ├── frontend/                   # Vue 3 + Vite 前端
 │   ├── src/
 │   │   ├── App.vue
 │   │   ├── api/stockService.js # API 服务层（统一请求封装、超时处理）
 │   │   └── components/
 │   │       ├── MarketWorkspace.vue  # 行情工作台主界面（图表/策略/持仓/数据视图）
+│   │       ├── BillAnalysis.vue     # 账单分析（OCR 上传、Excel 导入导出）
+│   │       ├── TreasuryYields.vue   # 美债收益率（曲线、走势、利差）
 │   │       ├── CandleChart.vue      # K线图表（K线、均线、MACD、量、标记）
 │   │       ├── HoldingsPie.vue      # 持仓饼图
 │   │       ├── ClockLabel.vue       # 实时时钟
@@ -134,16 +151,26 @@ docker-compose up -d
 
 ## 🔗 API 端点
 
-| 方法 | 端点                                             | 描述                           |
-| ---- | ------------------------------------------------ | ------------------------------ |
-| GET  | `/api/data/nas100`                               | 最新 NAS100 指数行情           |
-| GET  | `/api/data/status`                               | 系统运行状态                   |
-| GET  | `/api/stocks/list`                               | 标的列表（成份股 + 加密货币）  |
-| GET  | `/api/stocks/quotes?symbols=AAPL,MSFT&period=5d` | 批量最新行情（最多 50 个标的） |
-| GET  | `/api/stocks/{symbol}?period=1mo`                | 单标的历史 K 线数据            |
-| POST | `/api/stocks/fetch`                              | 手动触发全量数据抓取           |
-| GET  | `/api/holdings`                                  | 获取持仓数据                   |
-| PUT  | `/api/holdings`                                  | 保存持仓数据（覆盖式，跨设备） |
+| 方法   | 端点                                             | 描述                                 |
+| ------ | ------------------------------------------------ | ------------------------------------ |
+| GET    | `/api/data/nas100`                               | 最新 NAS100 指数行情                 |
+| GET    | `/api/data/status`                               | 系统运行状态                         |
+| GET    | `/api/stocks/list`                               | 标的列表（成份股 + 加密货币 + 指数） |
+| GET    | `/api/stocks/quotes?symbols=AAPL,MSFT&period=5d` | 批量最新行情（最多 50 个标的）       |
+| GET    | `/api/stocks/{symbol}?period=1mo`                | 单标的历史 K 线数据                  |
+| POST   | `/api/stocks/fetch`                              | 手动触发全量数据抓取                 |
+| GET    | `/api/holdings`                                  | 获取持仓数据                         |
+| PUT    | `/api/holdings`                                  | 保存持仓数据（覆盖式，跨设备）       |
+| GET    | `/api/strategies`                                | 获取已保存的交易策略                 |
+| PUT    | `/api/strategies`                                | 保存交易策略                         |
+| GET    | `/api/bills`                                     | 月度账单列表                         |
+| POST   | `/api/bills/upload`                              | 上传账单截图，OCR 解析并保存         |
+| POST   | `/api/bills/import`                              | 导入 Excel 账单                      |
+| GET    | `/api/bills/export`                              | 导出 Excel（含图表）                 |
+| DELETE | `/api/bills/{month}`                             | 删除某月账单                         |
+| GET    | `/api/treasury`                                  | 美债收益率日度历史（FRED）           |
+| GET    | `/api/auth/captcha` / `/me`                      | 验证码 / 当前用户                    |
+| POST   | `/api/auth/login` / `/register`                  | 登录 / 注册                          |
 
 **period 支持**：`1d` `5d` `1mo` `3mo` `6mo` `1y` `2y` `3y` `5y` `10y` `ytd` `max`
 
@@ -186,13 +213,14 @@ python -m unittest test_tasks
 
 ## 🛠️ 技术栈
 
-| 层     | 技术                                                           |
-| ------ | -------------------------------------------------------------- |
-| 前端   | Vue 3（组合式 API）、Vite、lightweight-charts、lucide-vue-next |
-| 后端   | FastAPI、Uvicorn、httpx（异步）、APScheduler                   |
-| 存储   | SQLAlchemy Async + SQLite / MySQL、Redis 缓存（内存回退）      |
-| 数据源 | [Yahoo Finance](https://finance.yahoo.com/) Chart API          |
-| 部署   | Docker / Docker Compose                                        |
+| 层     | 技术                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------- |
+| 前端   | Vue 3（组合式 API）、Vite、lightweight-charts、lucide-vue-next                                            |
+| 后端   | FastAPI、Uvicorn、httpx（异步）、APScheduler                                                              |
+| 存储   | SQLAlchemy Async + SQLite / MySQL、Redis 缓存（内存回退）                                                 |
+| 数据源 | [Yahoo Finance](https://finance.yahoo.com/) Chart API、[FRED](https://fred.stlouisfed.org/)（美债收益率） |
+| 识别   | rapidocr-onnxruntime（本地 OCR）、openpyxl（Excel）                                                       |
+| 部署   | Docker / Docker Compose                                                                                   |
 
 ## 📚 相关文档
 
