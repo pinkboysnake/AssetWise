@@ -17,14 +17,18 @@ class Settings(BaseSettings):
     redis_ttl_short: int = 300       # 短周期 (1d/5d/1mo) 缓存秒数
     redis_ttl_long: int = 21600      # 长周期 (3mo+) 缓存秒数
 
-    # API配置
-    api_host: str = "0.0.0.0"
+    # API配置（默认只监听本机；确需局域网访问再改为 0.0.0.0）
+    api_host: str = "127.0.0.1"
     api_port: int = 8000
     
-    # JWT 认证配置
-    jwt_secret: str = "assetwise-secret-key-change-in-production"
+    # JWT 认证配置（留空则每次启动随机生成，重启后需重新登录）
+    jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 1440  # 令牌有效期（分钟），默认 24 小时
+
+    # 账号：是否开放注册；用户表为空时用 ADMIN_PASSWORD 创建 admin
+    allow_register: bool = False
+    admin_password: str = ""
     
     # 登录验证码配置
     captcha_ttl_seconds: int = 300  # 验证码有效期（秒），Redis 缓存

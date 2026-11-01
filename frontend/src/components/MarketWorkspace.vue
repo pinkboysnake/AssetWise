@@ -33,59 +33,19 @@ import CandleChart from "./CandleChart.vue";
 import ClockLabel from "./ClockLabel.vue";
 import BillAnalysis from "./BillAnalysis.vue";
 import TreasuryYields from "./TreasuryYields.vue";
-import HoldingsPie from "./HoldingsPie.vue";
+import HoldingsView from "./HoldingsView.vue";
+import StrategyView from "./StrategyView.vue";
 import {
-  fetchHoldings,
   fetchNAS100Data,
   fetchStockData,
   fetchStockQuotes,
   fetchStocksList,
   fetchSystemStatus,
-  saveHoldings,
-  saveStrategies,
 } from "../api/stockService";
 import { getStoredUser, logout } from "../api/authService";
-import {
-  buildExtraStrategies,
-  cleanRows,
-  referenceSymbols,
-} from "../strategies";
+import { compact, number, percentText, price, signed, ticker } from "../format";
+import { SYMBOL_NAMES as names, isValidSymbol } from "../symbols";
 
-const names = {
-  "^NDX": "纳斯达克100指数",
-  "^GSPC": "标普500指数",
-  "^IRX": "美债13周收益率",
-  "^FVX": "美债5年收益率",
-  "^TNX": "美债10年收益率",
-  "^TYX": "美债30年收益率",
-  "^FTSE": "英国富时100指数 (UK100)",
-  "^N225": "日经225指数",
-  "^KS11": "韩国KOSPI指数",
-  AAPL: "苹果",
-  MSFT: "微软",
-  NVDA: "英伟达",
-  AMZN: "亚马逊",
-  TSLA: "特斯拉",
-  GOOG: "谷歌",
-  META: "Meta Platforms",
-  AVGO: "博通",
-  ASML: "阿斯麦",
-  COST: "开市客",
-  NFLX: "奈飞",
-  AMD: "超威半导体",
-  QCOM: "高通",
-  CSCO: "思科",
-  ADBE: "Adobe",
-  PEP: "百事",
-  INTC: "英特尔",
-  "BTC-USD": "比特币",
-  "ETH-USD": "以太坊",
-  "SOL-USD": "Solana",
-  "DOGE-USD": "狗狗币",
-  "PEPE24478-USD": "Pepe",
-  "USDT-USD": "泰达币",
-  "RWUSD-USD": "RWUSD",
-};
 const symbol = ref("^NDX");
 const period = ref("1y");
 const interval = ref("D");
@@ -139,275 +99,21 @@ if (!localStorage.getItem("assetwise.favorites.asia-uk")) {
     if (!favorites.value.includes(code)) favorites.value.push(code);
 }
 const symbols = ref(["^NDX"]);
+const customSymbols = ref(
+  JSON.parse(localStorage.getItem("assetwise.symbols.custom") || "[]"),
+);
+watch(
+  customSymbols,
+  (value) =>
+    localStorage.setItem("assetwise.symbols.custom", JSON.stringify(value)),
+  { deep: true },
+);
+const allSymbols = computed(() => [
+  ...new Set([...symbols.value, ...customSymbols.value]),
+]);
 const rows = ref([]);
 const strategyRows = ref([]);
 let strategySymbol = "";
-// 配对、轮动、双动量、因子策略用到的参考指数 10 年日线
-const referenceRows = ref({});
-const referencePending = new Set();
-const holdingAssets = [
-  { symbol: "BTC-USD", name: "比特币", color: "#f7931a", unit: "BTC" },
-  { symbol: "^NDX", name: "纳斯达克100", color: "#5288ff", unit: "份" },
-  { symbol: "GLD", name: "黄金", color: "#ffd700", unit: "份" },
-  { symbol: "SOL-USD", name: "Solana", color: "#9945ff", unit: "SOL" },
-  { symbol: "ETH-USD", name: "以太坊", color: "#627eea", unit: "ETH" },
-  { symbol: "DOGE-USD", name: "狗狗币", color: "#c2a633", unit: "DOGE" },
-  { symbol: "PEPE24478-USD", name: "Pepe", color: "#4ec94e", unit: "PEPE" },
-  { symbol: "USDT-USD", name: "泰达币", color: "#26a17b", unit: "USDT" },
-  { symbol: "RWUSD", name: "RWUSD", color: "#4dd0e1", unit: "RWUSD" },
-];
-const holdingQuantities = ref({});
-const holdingAdditions = ref({});
-let holdingsSynced = false;
-let holdingsSnapshot = "";
-let holdingsSaveTimer;
-function holdingsPayload() {
-  return JSON.stringify({
-    quantities: holdingQuantities.value,
-    additions: holdingAdditions.value,
-  });
-}
-async function saveHoldingsNow() {
-  clearTimeout(holdingsSaveTimer);
-  const payload = holdingsPayload();
-  if (!holdingsSynced || payload === holdingsSnapshot) return;
-  try {
-    await saveHoldings(JSON.parse(payload));
-    holdingsSnapshot = payload;
-  } catch (error) {
-    console.error("Error saving holdings:", error);
-    notify("持仓数据保存失败，请稍后重试");
-  }
-}
-function scheduleHoldingsSave() {
-  if (!holdingsSynced) return;
-  clearTimeout(holdingsSaveTimer);
-  holdingsSaveTimer = setTimeout(saveHoldingsNow, 600);
-}
-function readLegacy(key) {
-  try {
-    return JSON.parse(localStorage.getItem(key) || "null") || {};
-  } catch {
-    return {};
-  }
-}
-function migrateLegacyHoldings() {
-  const quantities = readLegacy("assetwise.holdings.qty");
-  const additions = readLegacy("assetwise.holdings.add");
-  const serverEmpty =
-    !Object.keys(holdingQuantities.value).length &&
-    !Object.keys(holdingAdditions.value).length;
-  if (serverEmpty) {
-    const hasData =
-      Object.values(quantities).some((value) => Number(value) > 0) ||
-      Object.values(additions).some((value) => Number(value) > 0);
-    if (hasData) {
-      holdingQuantities.value = quantities;
-      holdingAdditions.value = additions;
-      notify("已将本地持仓数据迁移到服务器");
-    }
-  }
-  localStorage.removeItem("assetwise.holdings.qty");
-  localStorage.removeItem("assetwise.holdings.add");
-}
-function migrateLegacyAmounts(prices) {
-  const legacy = readLegacy("assetwise.holdings");
-  if (!Object.keys(legacy).length) return;
-  localStorage.removeItem("assetwise.holdings");
-  if (Object.keys(holdingQuantities.value).length) return;
-  const converted = {};
-  for (const [symbol, amount] of Object.entries(legacy)) {
-    const assetPrice = prices[symbol];
-    if (assetPrice && Number(amount) > 0) {
-      converted[symbol] =
-        Math.round((Number(amount) / assetPrice) * 1000000) / 1000000;
-    }
-  }
-  if (Object.keys(converted).length) {
-    holdingQuantities.value = converted;
-    notify("已将本地持仓数据迁移到服务器");
-  }
-}
-async function loadHoldings() {
-  let loaded = false;
-  try {
-    const response = await fetchHoldings();
-    if (disposed) return;
-    const data = response.data || {};
-    if (data.quantities) holdingQuantities.value = data.quantities;
-    if (data.additions) holdingAdditions.value = data.additions;
-    loaded = true;
-  } catch (error) {
-    console.error("Error loading holdings:", error);
-    notify("持仓数据加载失败，请检查后端服务");
-  } finally {
-    holdingsSynced = true;
-    if (loaded) {
-      holdingsSnapshot = holdingsPayload();
-      migrateLegacyHoldings();
-      if (Object.keys(holdingPrices.value).length) {
-        migrateLegacyAmounts(holdingPrices.value);
-      }
-    } else {
-      holdingsSnapshot = holdingsPayload();
-    }
-  }
-}
-watch(holdingQuantities, scheduleHoldingsSave, { deep: true });
-watch(holdingAdditions, scheduleHoldingsSave, { deep: true });
-const holdingAddTotal = computed(() =>
-  holdingAssets.reduce(
-    (sum, asset) => sum + (Number(holdingAdditions.value[asset.symbol]) || 0),
-    0,
-  ),
-);
-const holdingPrices = ref({});
-const holdingPrevPrices = ref({});
-const holdingFx = ref(0);
-const holdingPrevFx = ref(0);
-let holdingsLoaded = false;
-const isHourlySymbol = (symbol) =>
-  symbol.endsWith("-USD") || symbol.endsWith("=X");
-function previousClose(rows) {
-  if (rows.length <= 1) return rows.at(-1).close;
-  const last = rows.at(-1);
-  if (last.ts === undefined) return rows.at(-2).close;
-  const target = last.ts - 86400;
-  let prev = rows[0];
-  for (const row of rows) {
-    if (row.ts <= target) prev = row;
-  }
-  return prev.close;
-}
-async function loadHoldingPrices(force = false) {
-  if (holdingsLoaded && !force) return;
-  holdingsLoaded = true;
-  const symbols = ["CNY=X", ...holdingAssets.map((asset) => asset.symbol)];
-  const results = await Promise.all(
-    symbols.map((symbol) =>
-      fetchStockData(symbol, "5d", isHourlySymbol(symbol) ? "1h" : "1d")
-        .then((response) => ({ symbol, rows: response.data?.data || [] }))
-        .catch(() => ({ symbol, rows: [] })),
-    ),
-  );
-  if (disposed) return;
-  const prices = { ...holdingPrices.value };
-  const prevPrices = { ...holdingPrevPrices.value };
-  for (const { symbol, rows } of results) {
-    if (!rows.length) continue;
-    const close = rows.at(-1).close;
-    const prevClose = previousClose(rows);
-    if (symbol === "CNY=X") {
-      holdingFx.value = close;
-      holdingPrevFx.value = prevClose;
-    } else {
-      prices[symbol] = close;
-      prevPrices[symbol] = prevClose;
-    }
-  }
-  if (prices["RWUSD"] === undefined) prices["RWUSD"] = 1;
-  if (prevPrices["RWUSD"] === undefined) prevPrices["RWUSD"] = 1;
-  holdingPrices.value = prices;
-  holdingPrevPrices.value = prevPrices;
-  amountDrafts.value = {};
-  if (holdingsSynced) migrateLegacyAmounts(prices);
-}
-const holdingItems = computed(() =>
-  holdingAssets.map((asset) => {
-    const quantity = Number(holdingQuantities.value[asset.symbol]) || 0;
-    const priceUsd = holdingPrices.value[asset.symbol] || 0;
-    const prevPriceUsd = holdingPrevPrices.value[asset.symbol] ?? priceUsd;
-    const price = holdingFx.value ? priceUsd * holdingFx.value : 0;
-    const prevPrice = holdingPrevFx.value
-      ? prevPriceUsd * holdingPrevFx.value
-      : price;
-    const amount = price ? quantity * price : 0;
-    const prevAmount = prevPrice ? quantity * prevPrice : 0;
-    const dayPnl = prevAmount ? amount - prevAmount : 0;
-    const dayPct = prevAmount ? (dayPnl / prevAmount) * 100 : 0;
-    return {
-      ...asset,
-      amount,
-      quantity,
-      price,
-      prevPrice,
-      dayPnl,
-      dayPct,
-      value: amount,
-    };
-  }),
-);
-const amountDrafts = ref({});
-const normalizeQuantity = (quantity) =>
-  Math.round((quantity + Number.EPSILON) * 1000000) / 1000000;
-const holdingPriceCny = (symbol) =>
-  (holdingPrices.value[symbol] || 0) * (holdingFx.value || 0);
-const setHoldingQuantity = (symbol, value) => {
-  delete amountDrafts.value[symbol];
-  const quantity = Number(value);
-  holdingQuantities.value[symbol] =
-    Number.isFinite(quantity) && quantity > 0 ? quantity : null;
-};
-const setHoldingAmount = (symbol, value) => {
-  amountDrafts.value[symbol] = value;
-  const price = holdingPriceCny(symbol);
-  const amount = Number(value);
-  holdingQuantities.value[symbol] =
-    price && Number.isFinite(amount) && amount > 0
-      ? normalizeQuantity(amount / price)
-      : null;
-};
-const applyHoldingAddition = (symbol) => {
-  const addition = Number(holdingAdditions.value[symbol]);
-  const price = holdingPriceCny(symbol);
-  if (!price || !Number.isFinite(addition) || addition <= 0) return;
-  const current = Number(holdingQuantities.value[symbol]) || 0;
-  delete amountDrafts.value[symbol];
-  holdingQuantities.value[symbol] = current + addition / price;
-  holdingAdditions.value[symbol] = null;
-};
-const holdingTotal = computed(() =>
-  holdingItems.value.reduce((sum, item) => sum + item.value, 0),
-);
-const holdingPieItems = computed(() =>
-  holdingItems.value.map((item) => ({
-    ...item,
-    percent: holdingTotal.value ? (item.value / holdingTotal.value) * 100 : 0,
-  })),
-);
-const holdingActiveCount = computed(
-  () => holdingPieItems.value.filter((item) => item.value > 0).length,
-);
-const holdingTopAsset = computed(
-  () =>
-    [...holdingPieItems.value]
-      .filter((item) => item.value > 0)
-      .sort((left, right) => right.value - left.value)[0] || null,
-);
-const holdingDayPnl = computed(() =>
-  holdingItems.value.reduce((sum, item) => sum + (item.dayPnl || 0), 0),
-);
-const holdingPrevTotal = computed(() =>
-  holdingItems.value.reduce(
-    (sum, item) => sum + (item.prevPrice ? item.quantity * item.prevPrice : 0),
-    0,
-  ),
-);
-const holdingDayPct = computed(() =>
-  holdingPrevTotal.value
-    ? (holdingDayPnl.value / holdingPrevTotal.value) * 100
-    : 0,
-);
-const hasHoldingDayChange = computed(() => holdingPrevTotal.value > 0);
-const signedPct = (value) =>
-  Number.isFinite(value) ? `${value > 0 ? "+" : ""}${number(value, 2)}%` : "—";
-const holdingDayClass = computed(() =>
-  holdingDayPnl.value > 0
-    ? "positive"
-    : holdingDayPnl.value < 0
-      ? "negative"
-      : "",
-);
 const quotes = ref({});
 const hovered = ref(null);
 const loading = ref(true);
@@ -487,7 +193,6 @@ function resetDetailsResize() {
 let requestId = 0;
 let disposed = false;
 let poll;
-let holdingsPoll;
 let liveRefreshing = false;
 const LIVE_REFRESH_MS = 10000;
 let noticeTimer;
@@ -498,9 +203,6 @@ const periods = [
   { value: "10y", label: "10年" },
 ];
 const title = computed(() => names[symbol.value] || symbol.value);
-const ticker = (value) =>
-  ({ "^NDX": "NDX", "^GSPC": "SPX", "PEPE24478-USD": "PEPEUSDT" })[value] ||
-  value;
 const isIndex = (value) => value.startsWith("^");
 const exchangeOf = (value) =>
   value.endsWith("-USD")
@@ -516,28 +218,6 @@ const exchangeOf = (value) =>
             : value === "^GSPC"
               ? "S&P"
               : "NASDAQ";
-const number = (value, digits = 2) =>
-  Number.isFinite(value)
-    ? value.toLocaleString("en-US", {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      })
-    : "—";
-const compact = (value) =>
-  Number.isFinite(value)
-    ? Intl.NumberFormat("en-US", {
-        notation: "compact",
-        maximumFractionDigits: 2,
-      }).format(value)
-    : "—";
-const price = (value) => {
-  if (!Number.isFinite(value)) return "—";
-  if (value >= 1) return number(value, 2);
-  if (value >= 0.01) return number(value, 4);
-  return number(value, 8);
-};
-const signed = (value) =>
-  Number.isFinite(value) ? `${value > 0 ? "+" : ""}${number(value)}` : "—";
 const latest = computed(() => rows.value.at(-1));
 const quote = computed(() => quotes.value[symbol.value]);
 const rising = computed(() => (quote.value?.change || 0) >= 0);
@@ -547,7 +227,7 @@ const measureReturn = computed(() =>
     : null,
 );
 const filtered = computed(() =>
-  symbols.value.filter(
+  allSymbols.value.filter(
     (value) =>
       (search.value.trim() || favorites.value.includes(value)) &&
       `${value} ${names[value] || ""}`
@@ -555,6 +235,30 @@ const filtered = computed(() =>
         .includes(search.value.toLowerCase()),
   ),
 );
+// 搜索框里输入了列表外的合法代码时，可直接添加
+const searchCandidate = computed(() => {
+  const text = search.value.trim().toUpperCase();
+  return isValidSymbol(text) && !allSymbols.value.includes(text) ? text : "";
+});
+const addingSymbol = ref(false);
+async function addSymbol() {
+  const value = searchCandidate.value;
+  if (!value || addingSymbol.value) return;
+  addingSymbol.value = true;
+  try {
+    const response = await fetchStockData(value, "5d");
+    if (!response.data?.data?.length) throw new Error("empty");
+    if (!customSymbols.value.includes(value)) customSymbols.value.push(value);
+    if (!favorites.value.includes(value)) favorites.value.push(value);
+    search.value = "";
+    select(value);
+    refreshQuotes();
+  } catch {
+    notify(`未找到 ${value} 的行情，请确认 Yahoo 代码`);
+  } finally {
+    addingSymbol.value = false;
+  }
+}
 const bars = computed(() => {
   if (interval.value === "D") return rows.value;
   const grouped = new Map();
@@ -638,488 +342,6 @@ const movingAverages = computed(() => {
     };
   });
 });
-const percentText = (value) =>
-  Number.isFinite(value)
-    ? `${value >= 0 ? "+" : ""}${(value * 100).toFixed(2)}%`
-    : "—";
-const percentileLinear = (values, pct) =>
-  percentileOfSorted(
-    [...values].sort((left, right) => left - right),
-    pct,
-  );
-const percentileOfSorted = (sorted, pct) => {
-  const position = ((sorted.length - 1) * pct) / 100;
-  const lower = Math.floor(position);
-  const upper = Math.ceil(position);
-  if (lower === upper) return sorted[lower];
-  const fraction = position - lower;
-  return sorted[lower] * (1 - fraction) + sorted[upper] * fraction;
-};
-const WINDOW_DAYS = { "1y": 366, "3y": 1096, "5y": 1830, "10y": 3660 };
-const windowStartDate = () => {
-  const today = new Date();
-  const start = new Date(
-    Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()),
-  );
-  start.setUTCDate(start.getUTCDate() - (WINDOW_DAYS[period.value] || 366));
-  return start.toISOString().slice(0, 10);
-};
-const strategies = computed(() => {
-  const series = strategyRows.value.length ? strategyRows.value : rows.value;
-  if (series.length < 60) return [];
-  const windowStart = windowStartDate();
-  const windowRows = series.filter((row) => row.date >= windowStart);
-  if (windowRows.length < 2) return [];
-  const closes = series.map((row) => row.close);
-  const prefix = new Array(closes.length + 1).fill(0);
-  for (let index = 0; index < closes.length; index++)
-    prefix[index + 1] = prefix[index] + closes[index];
-  const lastClose = windowRows[windowRows.length - 1].close;
-  const buildDca = (name, tag, maPeriod) => {
-    const windows = [];
-    const buys = [];
-    let current = null;
-    for (let index = 0; index < series.length; index++) {
-      const below =
-        index >= maPeriod - 1 &&
-        series[index].close <
-          (prefix[index + 1] - prefix[index + 1 - maPeriod]) / maPeriod;
-      if (below && !current) {
-        current = {
-          start: series[index].date,
-          end: series[index].date,
-          days: 0,
-          shares: 0,
-        };
-      } else if (below && current) {
-        current.end = series[index].date;
-      } else if (!below && current) {
-        windows.push(current);
-        current = null;
-      }
-      if (below && series[index].date >= windowStart) {
-        current.days++;
-        current.shares += 100 / series[index].close;
-        buys.push({ date: series[index].date, price: series[index].close });
-      }
-    }
-    if (current) windows.push(current);
-    const invested = windows.reduce(
-      (sum, window) => sum + window.days * 100,
-      0,
-    );
-    const investedShares = windows.reduce(
-      (sum, window) => sum + window.shares,
-      0,
-    );
-    const dcaValue = investedShares * lastClose;
-    const dcaReturn = invested ? dcaValue / invested - 1 : null;
-    const dcaProfit = invested ? dcaValue - invested : null;
-    const dcaAnchorClose = buys.length ? buys[0].price : windowRows[0].close;
-    const dcaBuyHold = lastClose / dcaAnchorClose - 1;
-    return {
-      name,
-      tag,
-      return: dcaReturn,
-      profit: dcaProfit,
-      buys,
-      latest: invested
-        ? {
-            type: "buy",
-            text: `${windows.filter((window) => window.days > 0).length} 段定投窗口 · 共 ${invested} 元`,
-          }
-        : { type: "hold", text: "所选范围内无定投机会" },
-      stats: [
-        {
-          label: "定投收益",
-          value: percentText(dcaReturn),
-          className: (dcaReturn || 0) >= 0 ? "positive" : "negative",
-        },
-        {
-          label: "总收益",
-          value: Number.isFinite(dcaProfit) ? `${signed(dcaProfit)} 元` : "—",
-          className: (dcaProfit || 0) >= 0 ? "positive" : "negative",
-        },
-        {
-          label: "定投起持有",
-          value: percentText(dcaBuyHold),
-          className: dcaBuyHold >= 0 ? "positive" : "negative",
-        },
-        { label: "定投天数", value: `${invested / 100} 天` },
-        {
-          label: "投入金额",
-          value: `${invested.toLocaleString("en-US")} 元`,
-        },
-      ],
-      rows: windows
-        .filter((window) => window.days > 0)
-        .slice(-6)
-        .reverse()
-        .map((window) => {
-          const windowValue = window.shares * lastClose;
-          const windowReturn = window.days
-            ? windowValue / (window.days * 100) - 1
-            : null;
-          return {
-            left:
-              window.start === window.end
-                ? window.start
-                : `${window.start} ~ ${window.end}`,
-            center: `定投${window.days}天 · ${(window.days * 100).toLocaleString("en-US")}元`,
-            centerClass: "positive",
-            right: percentText(windowReturn),
-            rightClass: (windowReturn || 0) >= 0 ? "positive" : "negative",
-          };
-        }),
-    };
-  };
-  const buildGradientDca = () => {
-    const closes = series.map((row) => row.close);
-    const maOf = (period, index) =>
-      (prefix[index + 1] - prefix[index + 1 - period]) / period;
-    let invested = 0;
-    let shares = 0;
-    let days = 0;
-    let minAmount = Infinity;
-    let maxAmount = -Infinity;
-    const dayRows = [];
-    for (let index = 0; index < series.length; index++) {
-      const row = series[index];
-      if (row.date < windowStart) continue;
-      const ready = [20, 60, 120].filter((period) => index >= period - 1);
-      const below = ready.filter(
-        (period) => row.close < maOf(period, index),
-      ).length;
-      const amount = 100 + below * 25 - (ready.length - below) * 25;
-      invested += amount;
-      shares += amount / row.close;
-      days++;
-      minAmount = Math.min(minAmount, amount);
-      maxAmount = Math.max(maxAmount, amount);
-      dayRows.push({ date: row.date, amount, close: row.close });
-    }
-    const value = shares * lastClose;
-    const strategyReturn = invested ? value / invested - 1 : null;
-    const profit = invested ? value - invested : null;
-    const buyHold = lastClose / windowRows[0].close - 1;
-    return {
-      name: "我的策略·均线梯度定投",
-      tag: `每日100元 ± 25×低于/高于MA20·60·120 (${minAmount}~${maxAmount}元)`,
-      return: strategyReturn,
-      profit,
-      buys: dayRows.map((row) => ({ date: row.date, price: row.close })),
-      latest: days
-        ? {
-            type: "buy",
-            text: `${days} 个交易日 · 共投入 ${invested.toLocaleString("en-US")} 元 · 日均 ${(invested / days).toFixed(0)} 元`,
-          }
-        : { type: "hold", text: "所选范围内数据不足" },
-      stats: [
-        {
-          label: "定投收益",
-          value: percentText(strategyReturn),
-          className: (strategyReturn || 0) >= 0 ? "positive" : "negative",
-        },
-        {
-          label: "总收益",
-          value: Number.isFinite(profit) ? `${signed(profit)} 元` : "—",
-          className: (profit || 0) >= 0 ? "positive" : "negative",
-        },
-        {
-          label: "定投起持有",
-          value: percentText(buyHold),
-          className: buyHold >= 0 ? "positive" : "negative",
-        },
-        { label: "定投天数", value: `${days} 天` },
-        {
-          label: "投入金额",
-          value: `${invested.toLocaleString("en-US")} 元`,
-        },
-      ],
-      rows: dayRows
-        .slice(-6)
-        .reverse()
-        .map((row) => ({
-          left: row.date,
-          center: `当日投 ${row.amount} 元`,
-          centerClass: row.amount > 100 ? "positive" : "negative",
-          right: percentText(lastClose / row.close - 1),
-          rightClass: lastClose / row.close - 1 >= 0 ? "positive" : "negative",
-        })),
-    };
-  };
-  const gradient = buildGradientDca();
-  const dca = buildDca(
-    "我的策略·120均线定投",
-    "MA120 · 跌破日定投100元 / 涨回停止",
-    120,
-  );
-  const dca20 = buildDca(
-    "我的策略·20均线定投",
-    "MA20 · 跌破日定投100元 / 涨回停止",
-    20,
-  );
-  const dca60 = buildDca(
-    "我的策略·60均线定投",
-    "MA60 · 跌破日定投100元 / 涨回停止",
-    60,
-  );
-  const regularInvested = windowRows.length * 100;
-  const regularShares = windowRows.reduce(
-    (sum, row) => sum + 100 / row.close,
-    0,
-  );
-  const regularValue = regularShares * lastClose;
-  const regularReturn = regularValue / regularInvested - 1;
-  const regularProfit = regularValue - regularInvested;
-  const regularBuyHold = lastClose / windowRows[0].close - 1;
-  const regular = {
-    name: "普通定投·每日100元",
-    tag: "每个交易日定投100元",
-    return: regularReturn,
-    profit: regularProfit,
-    buys: windowRows.map((row) => ({ date: row.date, price: row.close })),
-    latest: {
-      type: "buy",
-      text: `${windowRows[0].date} 起每日定投 · 共 ${regularInvested.toLocaleString("en-US")} 元`,
-    },
-    stats: [
-      {
-        label: "定投收益",
-        value: percentText(regularReturn),
-        className: regularReturn >= 0 ? "positive" : "negative",
-      },
-      {
-        label: "总收益",
-        value: `${signed(regularProfit)} 元`,
-        className: regularProfit >= 0 ? "positive" : "negative",
-      },
-      {
-        label: "定投起持有",
-        value: percentText(regularBuyHold),
-        className: regularBuyHold >= 0 ? "positive" : "negative",
-      },
-      { label: "定投天数", value: `${windowRows.length} 天` },
-      {
-        label: "投入金额",
-        value: `${regularInvested.toLocaleString("en-US")} 元`,
-      },
-    ],
-    rows: [
-      {
-        left: `${windowRows[0].date} ~ ${windowRows[windowRows.length - 1].date}`,
-        center: "每日定投100元",
-        centerClass: "positive",
-        right: percentText(regularReturn),
-        rightClass: regularReturn >= 0 ? "positive" : "negative",
-      },
-    ],
-  };
-  const list = [dca, dca20, dca60, gradient, regular];
-  if (btcStrategy.value) list.push(btcStrategy.value);
-  return [
-    ...list.map((item) => ({ ...item, group: "定投类" })),
-    ...buildExtraStrategies({
-      series,
-      windowStart,
-      symbol: symbol.value,
-      label: title.value,
-      reference: referenceRows.value,
-    }),
-  ];
-});
-const strategyGroup = ref("");
-const strategyGroupOptions = computed(() => [
-  ...new Set(strategies.value.map((item) => item.group)),
-]);
-const rankedStrategies = computed(() =>
-  strategies.value
-    .filter(
-      (item) => !strategyGroup.value || item.group === strategyGroup.value,
-    )
-    .sort(
-      (left, right) => (right.return ?? -Infinity) - (left.return ?? -Infinity),
-    ),
-);
-const referenceMissing = computed(() =>
-  referenceSymbols(symbol.value).some(
-    (code) => !referenceRows.value[code]?.length,
-  ),
-);
-function loadReferenceRows() {
-  for (const code of referenceSymbols(symbol.value)) {
-    if (referenceRows.value[code]?.length || referencePending.has(code))
-      continue;
-    referencePending.add(code);
-    fetchStockData(code, "10y")
-      .then((response) => {
-        if (disposed) return;
-        referenceRows.value = {
-          ...referenceRows.value,
-          [code]: cleanRows(response.data?.data),
-        };
-      })
-      .catch(() => {})
-      .finally(() => referencePending.delete(code));
-  }
-}
-watch([view, symbol], () => {
-  if (view.value === "strategy") loadReferenceRows();
-});
-
-const btcStrategy = computed(() => {
-  if (symbol.value !== "BTC-USD") return null;
-  const series = strategyRows.value;
-  if (series.length < 1200) return null;
-  const windowStart = windowStartDate();
-  const windowRows = series.filter((row) => row.date >= windowStart);
-  if (windowRows.length < 2) return null;
-  const lenBars = 1092;
-  const rankBars = 1460;
-  const topPct = 80;
-  const sma = new Array(series.length).fill(null);
-  let total = 0;
-  for (let index = 0; index < series.length; index++) {
-    total += series[index].close;
-    if (index >= lenBars) total -= series[index - lenBars].close;
-    if (index >= lenBars - 1) sma[index] = total / lenBars;
-  }
-  const mults = [];
-  const sortedMults = [];
-  const insertSorted = (value) => {
-    let low = 0;
-    let high = sortedMults.length;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (sortedMults[mid] < value) low = mid + 1;
-      else high = mid;
-    }
-    sortedMults.splice(low, 0, value);
-  };
-  const bands = new Array(series.length).fill(null);
-  for (let index = 0; index < series.length; index++) {
-    if (sma[index] === null) continue;
-    const mult = series[index].close / sma[index];
-    mults.push(mult);
-    insertSorted(mult);
-    if (mults.length > rankBars) {
-      const oldest = mults.shift();
-      const position = sortedMults.indexOf(oldest);
-      if (position >= 0) sortedMults.splice(position, 1);
-    }
-    const topMult =
-      sortedMults.length >= Math.round(rankBars * 0.8)
-        ? percentileOfSorted(sortedMults, topPct)
-        : null;
-    bands[index] = {
-      date: series[index].date,
-      bottom: sma[index],
-      top: topMult === null ? null : sma[index] * topMult,
-      mult,
-      zone:
-        mult <= 1
-          ? "bottom"
-          : topMult !== null && mult >= topMult
-            ? "top"
-            : "middle",
-    };
-  }
-  const buys = [];
-  const sells = [];
-  const windows = [];
-  const transitions = [];
-  let current = null;
-  let active = false;
-  let invested = 0;
-  let shares = 0;
-  for (let index = 0; index < series.length; index++) {
-    const band = bands[index];
-    if (!band) continue;
-    // 进入底部区开始定投，进入顶部区才停止；中间区沿用之前的状态
-    const wasActive = active;
-    if (band.zone === "bottom") active = true;
-    else if (band.zone === "top") active = false;
-    if (series[index].date < windowStart) continue;
-    if (active !== wasActive) {
-      transitions.push({
-        type: active ? "bottom" : "top",
-        date: band.date,
-        mult: band.mult,
-      });
-      if (!active) sells.push({ date: band.date, price: series[index].close });
-    }
-    if (active) {
-      if (!current)
-        current = { start: band.date, end: band.date, days: 0, shares: 0 };
-      current.end = band.date;
-      current.days++;
-      current.shares += 100 / series[index].close;
-      invested += 100;
-      shares += 100 / series[index].close;
-      buys.push({ date: band.date, price: series[index].close });
-    } else if (current) {
-      windows.push(current);
-      current = null;
-    }
-  }
-  if (current) windows.push(current);
-  const lastBand = bands.filter(Boolean).at(-1);
-  const lastClose = series.at(-1).close;
-  const value = shares * lastClose;
-  const strategyReturn = invested ? value / invested - 1 : null;
-  const profit = invested ? value - invested : null;
-  const firstBuy = buys[0];
-  const buyHold = firstBuy ? lastClose / firstBuy.price - 1 : null;
-  return {
-    name: "BTC·156周均线倍数定投",
-    tag: "156周均线倍数≤1 日投100元 · 进入顶部区停止",
-    return: strategyReturn,
-    profit,
-    buys,
-    sells,
-    bands: bands.filter(Boolean),
-    latestMult: lastBand ? lastBand.mult : null,
-    latestZone: lastBand ? lastBand.zone : null,
-    latest: invested
-      ? {
-          type: "buy",
-          text: `${windows.filter((window) => window.days > 0).length} 段定投窗口 · 共 ${invested} 元`,
-        }
-      : { type: "hold", text: "所选范围内无底部区定投机会" },
-    stats: [
-      {
-        label: "定投收益",
-        value: percentText(strategyReturn),
-        className: (strategyReturn || 0) >= 0 ? "positive" : "negative",
-      },
-      {
-        label: "总收益",
-        value: Number.isFinite(profit) ? `${signed(profit)} 元` : "—",
-        className: (profit || 0) >= 0 ? "positive" : "negative",
-      },
-      {
-        label: "定投起持有",
-        value: percentText(buyHold),
-        className: (buyHold || 0) >= 0 ? "positive" : "negative",
-      },
-      { label: "定投天数", value: `${invested / 100} 天` },
-      { label: "投入金额", value: `${invested.toLocaleString("en-US")} 元` },
-    ],
-    rows: transitions
-      .slice(-6)
-      .reverse()
-      .map((transition) => ({
-        left: transition.date,
-        center:
-          transition.type === "bottom"
-            ? "进入底部区 · 开始定投"
-            : "进入顶部区 · 停止定投",
-        centerClass: transition.type === "bottom" ? "positive" : "negative",
-        right: `${transition.mult.toFixed(2)} 倍`,
-        rightClass: transition.type === "bottom" ? "positive" : "negative",
-      })),
-  };
-});
 
 function storeQuote(value, data) {
   const last = data.at(-1);
@@ -1201,11 +423,18 @@ async function load(background = false) {
 }
 
 async function refreshQuotes() {
-  if (!symbols.value.length) return;
-  try {
-    const quotesResponse = await fetchStockQuotes(symbols.value);
-    if (disposed) return;
-    for (const [value, quote] of Object.entries(quotesResponse.quotes || {})) {
+  const list = allSymbols.value;
+  if (!list.length) return;
+  // 后端单次最多 50 个标的
+  const batches = [];
+  for (let index = 0; index < list.length; index += 50)
+    batches.push(list.slice(index, index + 50));
+  const responses = await Promise.all(
+    batches.map((batch) => fetchStockQuotes(batch).catch(() => null)),
+  );
+  if (disposed) return;
+  for (const response of responses) {
+    for (const [value, quote] of Object.entries(response?.quotes || {})) {
       quotes.value[value] = {
         close: quote.close,
         date: quote.date,
@@ -1213,7 +442,7 @@ async function refreshQuotes() {
         percent: quote.percent,
       };
     }
-  } catch {}
+  }
 }
 
 async function loadList() {
@@ -1233,37 +462,6 @@ async function loadList() {
 
 function select(value) {
   symbol.value = value;
-}
-const strategySaveState = ref({ busy: false, text: "", error: false });
-async function saveStrategiesNow() {
-  const state = strategySaveState.value;
-  if (state.busy || !strategies.value.length) return;
-  state.busy = true;
-  state.text = "";
-  try {
-    const response = await saveStrategies({
-      symbol: symbol.value,
-      period: period.value,
-      strategies: strategies.value.map((item) => ({
-        name: item.name,
-        description: item.tag,
-        total_return: item.return,
-        profit: item.profit,
-        latest_type: item.latest?.type,
-        latest_text: item.latest?.text,
-        buys: item.buys,
-        sells: item.sells || [],
-        stats: item.stats.map(({ label, value }) => ({ label, value })),
-      })),
-    });
-    state.error = false;
-    state.text = response.message || "已保存";
-  } catch (failure) {
-    state.error = true;
-    state.text = failure.message;
-  } finally {
-    state.busy = false;
-  }
 }
 function openStrategy(item) {
   activeStrategy.value = {
@@ -1364,9 +562,6 @@ function marketOpen() {
   return minutes >= 570 && minutes <= 960;
 }
 watch([symbol, period], () => load());
-watch(view, (value) => {
-  if (value === "holdings") loadHoldingPrices(true);
-});
 watch(interval, () => {
   hovered.value = null;
 });
@@ -1389,7 +584,6 @@ onMounted(() => {
   document.addEventListener("pointerdown", closeIndicatorMenu);
   load();
   loadList();
-  loadHoldings();
   fetchSystemStatus()
     .then((response) => {
       if (!disposed) connected.value = response.status === "running";
@@ -1411,18 +605,13 @@ onMounted(() => {
     })
     .catch(() => {});
   poll = setInterval(refreshLive, LIVE_REFRESH_MS);
-  holdingsPoll = setInterval(() => {
-    if (view.value === "holdings") loadHoldingPrices(true);
-  }, 30000);
 });
 onUnmounted(() => {
   disposed = true;
   requestId++;
   document.removeEventListener("pointerdown", closeIndicatorMenu);
   clearInterval(poll);
-  clearInterval(holdingsPoll);
   clearTimeout(noticeTimer);
-  saveHoldingsNow();
 });
 </script>
 
@@ -1882,258 +1071,25 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-else-if="view === 'strategy'" class="strategy-view">
-          <div class="strategy-heading">
-            <h2>交易策略</h2>
-            <select
-              v-model="strategyGroup"
-              class="strategy-filter"
-              aria-label="策略类型"
-            >
-              <option value="">全部类型</option>
-              <option
-                v-for="group in strategyGroupOptions"
-                :key="group"
-                :value="group"
-              >
-                {{ group }}
-              </option>
-            </select>
-            <span
-              >基于 {{ rows.length }} 个交易日 · {{ intervalName }} ·
-              仅用于研究，非投资建议</span
-            >
-            <span
-              v-if="strategySaveState.text"
-              :class="strategySaveState.error ? 'negative' : 'positive'"
-              role="status"
-              >{{ strategySaveState.text }}</span
-            >
-            <button
-              class="strategy-save"
-              :disabled="
-                strategySaveState.busy || loading || !strategies.length
-              "
-              @click="saveStrategiesNow"
-            >
-              {{ strategySaveState.busy ? "保存中…" : "保存到数据库" }}
-            </button>
-          </div>
-          <div v-if="loading || error" class="table-message" role="status">
-            {{ loading ? "正在加载行情…" : error }}
-          </div>
-          <div
-            v-else-if="!strategies.length"
-            class="table-message"
-            role="status"
-          >
-            数据不足，无法计算策略指标（至少需要 60 个交易日）
-          </div>
-          <template v-else>
-            <p v-if="referenceMissing" class="strategy-note">
-              参考指数数据未就绪（加载中或失败），配对、轮动、双动量与因子策略暂缺
-            </p>
-            <div
-              v-if="!rankedStrategies.length"
-              class="table-message"
-              role="status"
-            >
-              该类型暂无可用策略
-            </div>
-            <div class="strategy-grid">
-              <section
-                v-for="item in rankedStrategies"
-                :key="item.name"
-                class="strategy-card"
-                :class="{
-                  'strategy-card-active': activeStrategy?.name === item.name,
-                }"
-                role="button"
-                tabindex="0"
-                title="点击在行情图表查看标记位置"
-                @click="openStrategy(item)"
-                @keydown.enter.prevent="openStrategy(item)"
-              >
-                <header>
-                  <h3>{{ item.name }}</h3>
-                  <span class="strategy-group-badge">{{ item.group }}</span>
-                  <span class="strategy-tag">{{ item.tag }}</span>
-                  <strong
-                    :class="
-                      item.latest.type === 'buy'
-                        ? 'positive'
-                        : item.latest.type === 'sell'
-                          ? 'negative'
-                          : ''
-                    "
-                    >{{ item.latest.text }}</strong
-                  >
-                </header>
-                <dl class="strategy-stats">
-                  <div v-for="stat in item.stats" :key="stat.label">
-                    <dt>{{ stat.label }}</dt>
-                    <dd :class="stat.className">{{ stat.value }}</dd>
-                  </div>
-                </dl>
-                <div v-if="item.rows.length" class="strategy-signals">
-                  <div
-                    v-for="row in item.rows"
-                    :key="`${row.left}-${row.center}`"
-                    class="signal-row"
-                  >
-                    <span>{{ row.left }}</span
-                    ><b :class="row.centerClass">{{ row.center }}</b
-                    ><span :class="row.rightClass">{{ row.right }}</span>
-                  </div>
-                </div>
-                <footer class="strategy-card-hint">
-                  点击查看该策略在蜡烛图上的买卖标记 →
-                </footer>
-              </section>
-            </div>
-            <p class="strategy-note">
-              价值、质量等基本面因子，以及事件驱动、套利、做市与高频策略需要财报、事件或盘口数据，当前数据源无法回测。回测按收盘价成交，不计手续费与滑点，现金不计息。
-            </p>
-          </template>
-        </div>
+        <StrategyView
+          v-else-if="view === 'strategy'"
+          :symbol="symbol"
+          :period="period"
+          :label="title"
+          :rows="rows"
+          :strategy-rows="strategyRows"
+          :loading="loading"
+          :error="error"
+          :interval-name="intervalName"
+          :active-name="activeStrategy?.name || ''"
+          @open="openStrategy"
+        />
 
-        <div v-else-if="view === 'holdings'" class="holdings-view">
-          <div class="holdings-heading">
-            <h2>持仓分析</h2>
-            <span
-              >输入各资产持仓数量或金额（人民币）· 按最新价与 USD/CNY
-              汇率双向换算 · 饼图展示金额占比 · 仅用于研究，非投资建议</span
-            >
-          </div>
-          <div class="holdings-layout">
-            <section class="holdings-pie-card">
-              <HoldingsPie
-                :items="holdingPieItems"
-                :total="holdingTotal"
-                :theme="theme"
-              />
-              <div class="holdings-pie-summary">
-                <span>持有 {{ holdingActiveCount }} 个资产</span
-                ><template v-if="holdingTopAsset"
-                  ><span>最大持仓 {{ holdingTopAsset.name }}</span
-                  ><span class="positive"
-                    >{{ holdingTopAsset.percent.toFixed(1) }}%</span
-                  ></template
-                ><template v-if="hasHoldingDayChange"
-                  ><span>今日盈亏</span
-                  ><span :class="holdingDayClass"
-                    >{{ signed(holdingDayPnl) }} 元 ({{
-                      signedPct(holdingDayPct)
-                    }})</span
-                  ></template
-                >
-              </div>
-            </section>
-            <section class="holdings-editor">
-              <div class="holdings-editor-head">
-                <span>资产</span><span>持仓数量</span
-                ><span>最新价（人民币）</span><span>今日涨跌</span
-                ><span>持仓金额（人民币）</span><span>加仓金额（人民币）</span
-                ><span>占比</span>
-              </div>
-              <div
-                v-for="item in holdingPieItems"
-                :key="item.symbol"
-                class="holdings-editor-row"
-              >
-                <span class="asset-cell"
-                  ><i :style="{ background: item.color }"></i
-                  ><b>{{ item.name }}</b
-                  ><small>{{ ticker(item.symbol) }}</small></span
-                >
-                <label class="qty-cell"
-                  ><input
-                    type="number"
-                    min="0"
-                    step="any"
-                    :value="holdingQuantities[item.symbol]"
-                    @input="
-                      setHoldingQuantity(item.symbol, $event.target.value)
-                    "
-                    :aria-label="`${item.name} 持仓数量`"
-                    placeholder="0"
-                  /><span>{{ item.unit }}</span></label
-                >
-                <span class="price-cell">{{
-                  item.price ? price(item.price) : "—"
-                }}</span>
-                <span
-                  class="day-cell"
-                  :class="
-                    item.dayPnl > 0
-                      ? 'positive'
-                      : item.dayPnl < 0
-                        ? 'negative'
-                        : ''
-                  "
-                >
-                  <template v-if="item.prevPrice">
-                    <b>{{ signedPct(item.dayPct) }}</b
-                    ><small>{{ signed(item.dayPnl) }} 元</small>
-                  </template>
-                  <template v-else>—</template>
-                </span>
-                <label class="qty-cell"
-                  ><input
-                    type="number"
-                    min="0"
-                    step="any"
-                    :value="
-                      amountDrafts[item.symbol] ??
-                      (item.amount ? item.amount.toFixed(2) : '')
-                    "
-                    :disabled="!item.price"
-                    @input="setHoldingAmount(item.symbol, $event.target.value)"
-                    :aria-label="`${item.name} 持仓金额`"
-                    placeholder="0"
-                  /><span>元（人民币）</span></label
-                >
-                <label class="qty-cell"
-                  ><input
-                    type="number"
-                    min="0"
-                    step="any"
-                    v-model.number="holdingAdditions[item.symbol]"
-                    :disabled="!item.price"
-                    @keydown.enter.prevent="applyHoldingAddition(item.symbol)"
-                    :aria-label="`${item.name} 加仓金额`"
-                    placeholder="0"
-                  /><span>元（人民币）</span></label
-                >
-                <span class="pct-cell">{{ item.percent.toFixed(1) }}%</span>
-              </div>
-              <div class="holdings-editor-total">
-                <span>合计持仓金额</span
-                ><strong>{{ number(holdingTotal) }} 元（人民币）</strong>
-              </div>
-              <div class="holdings-editor-total add-total">
-                <span>合计加仓金额</span
-                ><strong>{{ number(holdingAddTotal) }} 元（人民币）</strong>
-              </div>
-              <div class="holdings-editor-total day-total">
-                <span>今日持仓盈亏</span
-                ><strong v-if="hasHoldingDayChange" :class="holdingDayClass"
-                  >{{ signed(holdingDayPnl) }} 元 ({{
-                    signedPct(holdingDayPct)
-                  }})</strong
-                ><strong v-else>—</strong>
-              </div>
-              <p class="holdings-editor-note">
-                数量与金额均可输入、按最新价与汇率双向换算 · 加仓金额输入后按
-                Enter 加入持仓，其余不计入占比 ·
-                今日涨跌按最新价与上一交易日收盘价计算（加密货币与汇率按 24
-                小时前价格，含汇率变动）· 数据自动保存到服务器（换设备可见） ·
-                价格与 USD/CNY 汇率来自 Yahoo Finance，进入本页后每 30
-                秒自动更新
-              </p>
-            </section>
-          </div>
-        </div>
+        <HoldingsView
+          v-else-if="view === 'holdings'"
+          :theme="theme"
+          @notify="notify"
+        />
 
         <div v-else class="history-view">
           <div class="history-heading">
@@ -2255,8 +1211,9 @@ onUnmounted(() => {
           ><Search :size="15" /><input
             ref="searchInput"
             v-model="search"
-            placeholder="搜索代码或名称"
+            placeholder="搜索代码或名称，可输入任意 Yahoo 代码"
             aria-label="搜索代码或名称"
+            @keydown.enter="addSymbol"
         /></label>
         <div class="watchlist-columns">
           <span>代码</span><span>最新价</span><span>涨跌幅</span>
@@ -2265,13 +1222,25 @@ onUnmounted(() => {
           <p v-if="listError" class="list-message" role="alert">
             {{ listError }}<button @click="loadList">重试</button>
           </p>
-          <p v-if="!filtered.length" class="list-message">
+          <p v-if="!filtered.length && !searchCandidate" class="list-message">
             {{
               search
                 ? "没有匹配的标的"
                 : "暂无自选标的，点击 + 搜索并点击星标添加"
             }}
           </p>
+          <button
+            v-if="searchCandidate"
+            class="watchlist-add"
+            :disabled="addingSymbol"
+            @click="addSymbol"
+          >
+            {{
+              addingSymbol
+                ? `正在查询 ${searchCandidate}…`
+                : `添加 ${searchCandidate} 到自选`
+            }}
+          </button>
           <div
             v-for="value in filtered"
             :key="value"

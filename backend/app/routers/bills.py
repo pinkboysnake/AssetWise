@@ -6,7 +6,7 @@ from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 
 from app.bill_excel import BillImportError, build_workbook, parse_workbook
 from app.bill_ocr import BillParseError, parse_bill
-from app.database import delete_bill, load_bills, save_bill
+from app.database import delete_bill, load_bill_days, load_bills, save_bill, save_bill_days
 
 router = APIRouter(prefix="/api/bills", tags=["bills"])
 
@@ -49,11 +49,24 @@ async def upload_bill(file: UploadFile = File(...)):
     }
 
 
+@router.get("/daily")
+async def get_bill_days():
+    """获取每日收支（按日期升序）"""
+    data = await load_bill_days()
+    return {
+        "status": "success",
+        "total": len(data),
+        "data": data,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+
 @router.get("/export")
 async def export_bills():
-    """导出全部账单为 Excel"""
+    """导出全部账单（含每日明细）为 Excel"""
     bills = await load_bills()
-    content = await asyncio.to_thread(build_workbook, bills)
+    days = await load_bill_days()
+    content = await asyncio.to_thread(build_workbook, bills, days)
     filename = quote(f"账单记录_{datetime.now():%Y%m%d}.xlsx")
     return Response(
         content=content,
@@ -64,24 +77,26 @@ async def export_bills():
 
 @router.post("/import")
 async def import_bills(file: UploadFile = File(...)):
-    """导入 Excel：按月份覆盖保存【月度汇总】中的每一行"""
+    """导入 Excel：按月份覆盖【月度汇总】，按日期覆盖【每日明细】"""
     content = await file.read(MAX_EXCEL_BYTES + 1)
     if len(content) > MAX_EXCEL_BYTES:
         raise HTTPException(status_code=413, detail="Excel 文件不能超过 5MB")
     if not content.startswith(b"PK"):
         raise HTTPException(status_code=400, detail="请上传 .xlsx 格式的 Excel 文件")
     try:
-        bills, warnings = await asyncio.to_thread(parse_workbook, content)
+        bills, days, warnings = await asyncio.to_thread(parse_workbook, content)
     except BillImportError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     source = (file.filename or "")[:255] or None
     for bill in bills:
         await save_bill(bill["month"], bill["data"], source)
+    await save_bill_days(days)
     months = [bill["month"] for bill in bills]
     return {
         "status": "success",
-        "message": f"已导入 {len(months)} 个月份的账单",
+        "message": f"已导入 {len(months)} 个月份的账单、{len(days)} 天的每日明细",
         "months": months,
+        "days": len(days),
         "warnings": warnings,
         "timestamp": datetime.now().isoformat(),
     }

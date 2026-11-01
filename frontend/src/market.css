@@ -140,6 +140,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .watch-price, .watch-change { text-align: right; font: 10px 'IBM Plex Mono', monospace; }
 .list-message { padding: 17px; color: var(--muted); font-size: 11px; }
 .list-message button { color: var(--accent); }
+.watchlist-add { display: block; width: calc(100% - 24px); margin: 10px 12px; padding: 8px; color: var(--accent); background: var(--surface); border: 1px dashed var(--accent); border-radius: 4px; font-size: 11px; cursor: pointer; }
+.watchlist-add:disabled { opacity: .6; cursor: default; }
 .instrument-details { position: relative; flex: none; border-top: 1px solid var(--border); padding: 16px 18px 14px; background: var(--surface); }
 .instrument-details.resized { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .details-resize { position: absolute; top: 0; left: 0; right: 0; height: 8px; cursor: ns-resize; touch-action: none; z-index: 2; }
@@ -240,6 +242,15 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .holdings-editor-total span { color: var(--muted); }
 .holdings-editor-total strong { font: 600 16px 'IBM Plex Mono', monospace; }
 .holdings-editor-note { color: var(--muted); font-size: 9px; margin-top: 6px; }
+.holdings-warning { margin: 0 0 8px; padding: 7px 10px; color: var(--red); background: var(--surface); border: 1px solid var(--red); border-radius: 4px; font-size: 10px; }
+.holdings-add { display: flex; gap: 8px; padding: 10px 0 2px; }
+.holdings-add input { flex: 1; min-width: 0; padding: 6px 9px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; }
+.holdings-add select, .holdings-add button { padding: 6px 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; }
+.holdings-add button { color: var(--accent); border-color: var(--accent); cursor: pointer; }
+.holdings-add button:disabled { opacity: .5; cursor: default; }
+.asset-remove { display: inline-grid; place-items: center; margin-left: 4px; padding: 1px; color: var(--muted); border-radius: 3px; }
+.asset-remove:hover:not(:disabled) { color: var(--red); }
+.asset-remove:disabled { opacity: .35; cursor: not-allowed; }
 @media (max-width: 1050px) {
 	.holdings-layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
 	.holdings-pie-card { min-height: 240px; }

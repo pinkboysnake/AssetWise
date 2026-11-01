@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import {
   deleteBill,
   exportBillsExcel,
+  fetchBillDays,
   fetchBills,
   importBillsExcel,
   uploadBill,
@@ -19,6 +20,7 @@ const PALETTE = [
 ];
 
 const bills = ref([]);
+const days = ref([]);
 const selected = ref("");
 const loading = ref(true);
 const uploading = ref(false);
@@ -45,7 +47,11 @@ const bill = computed(
 
 async function loadBills(preferred) {
   try {
-    const result = await fetchBills();
+    const [result, daily] = await Promise.all([
+      fetchBills(),
+      fetchBillDays().catch(() => ({ data: [] })),
+    ]);
+    days.value = daily.data || [];
     bills.value = result.data.map((row) => ({ ...row.data, month: row.month }));
     selected.value = bills.value.some((item) => item.month === preferred)
       ? preferred
@@ -80,7 +86,7 @@ async function handleFiles(fileList) {
         const result = isExcel
           ? await importBillsExcel(file)
           : await uploadBill(file);
-        last = isExcel ? result.months.at(-1) : result.data.month;
+        last = isExcel ? result.months.at(-1) || last : result.data.month;
         if (isExcel) notice.value = `${file.name}：${result.message}`;
         warnings.value.push(
           ...result.warnings.map((text) => `${file.name}：${text}`),
@@ -91,7 +97,7 @@ async function handleFiles(fileList) {
     }
   } finally {
     uploading.value = false;
-    if (last) await loadBills(last);
+    await loadBills(last);
   }
 }
 
@@ -164,6 +170,81 @@ const categories = computed(() => {
 
 const hasDerivedOther = computed(() =>
   categories.value.some((item) => item.name === "其他"),
+);
+
+const CHART = {
+  width: 520,
+  height: 200,
+  left: 56,
+  right: 12,
+  top: 12,
+  bottom: 24,
+};
+const axisMoney = (value) =>
+  value >= 10000 ? `${(value / 10000).toFixed(1)}万` : value.toFixed(0);
+// 多条折线共用 0 起的纵轴，横轴最多标 12 个刻度
+function lineChart(labels, series) {
+  const values = series.flatMap((item) => item.values);
+  const max = Math.max(...values, 0) * 1.1 || 1;
+  const span = CHART.width - CHART.left - CHART.right;
+  const x = (i) =>
+    CHART.left +
+    (labels.length > 1 ? (i / (labels.length - 1)) * span : span / 2);
+  const y = (value) =>
+    CHART.top + (1 - value / max) * (CHART.height - CHART.top - CHART.bottom);
+  const every = Math.ceil(labels.length / 12);
+  return {
+    lines: series.map((item) => ({
+      ...item,
+      points: item.values.map((value, i) => `${x(i)},${y(value)}`).join(" "),
+      dots: item.values.map((value, i) => ({ x: x(i), y: y(value), value })),
+    })),
+    ticks: [0, 0.5, 1].map((share) => ({
+      y: y(max * share),
+      label: axisMoney(max * share),
+    })),
+    labels: labels
+      .map((label, i) => ({ x: x(i), label }))
+      .filter((_, i) => i % every === 0),
+  };
+}
+const trendChart = computed(() => {
+  const months = [...bills.value].reverse();
+  return lineChart(
+    months.map((item) => item.month),
+    [
+      {
+        name: "支出",
+        color: "#f26b6b",
+        values: months.map((item) => item.expense || 0),
+      },
+      {
+        name: "收入",
+        color: "#4cc38a",
+        values: months.map((item) => item.income || 0),
+      },
+    ],
+  );
+});
+const monthDays = computed(() =>
+  days.value.filter((item) => item.day.startsWith(selected.value)),
+);
+const dailyChart = computed(() =>
+  lineChart(
+    monthDays.value.map((item) => item.day.slice(5)),
+    [
+      {
+        name: "支出",
+        color: "#f26b6b",
+        values: monthDays.value.map((item) => item.expense),
+      },
+      {
+        name: "收入",
+        color: "#4cc38a",
+        values: monthDays.value.map((item) => item.income),
+      },
+    ],
+  ),
 );
 
 const RADIUS = 52;
@@ -420,6 +501,91 @@ const insights = computed(() => {
             “其他”为总支出和账单数减去截图中已列出类别后的差额，截图未单独列出。
           </p>
         </div>
+
+        <div
+          v-for="panel in [
+            {
+              key: 'trend',
+              title: '每月收支趋势',
+              chart: trendChart,
+              hint: bills.length < 2 ? '至少有两个月的账单后显示趋势。' : '',
+            },
+            {
+              key: 'daily',
+              title: `${bill.month} 每日收支`,
+              chart: dailyChart,
+              hint: monthDays.length
+                ? ''
+                : '本月暂无每日数据：在导出的 Excel【每日明细】表逐日填写日期、支出、收入后“导入 Excel”即可显示。',
+            },
+          ]"
+          :key="panel.key"
+          class="bill-panel"
+        >
+          <h3>{{ panel.title }}</h3>
+          <p v-if="panel.hint" class="bill-note">{{ panel.hint }}</p>
+          <template v-else>
+            <svg
+              :viewBox="`0 0 ${CHART.width} ${CHART.height}`"
+              class="bill-chart"
+              role="img"
+              :aria-label="panel.title"
+            >
+              <g v-for="tick in panel.chart.ticks" :key="tick.label">
+                <line
+                  :x1="CHART.left"
+                  :x2="CHART.width - CHART.right"
+                  :y1="tick.y"
+                  :y2="tick.y"
+                  class="bill-chart-grid"
+                />
+                <text
+                  :x="CHART.left - 6"
+                  :y="tick.y + 3"
+                  text-anchor="end"
+                  class="bill-chart-axis"
+                >
+                  {{ tick.label }}
+                </text>
+              </g>
+              <text
+                v-for="label in panel.chart.labels"
+                :key="label.label"
+                :x="label.x"
+                :y="CHART.height - 6"
+                text-anchor="middle"
+                class="bill-chart-axis"
+              >
+                {{ label.label }}
+              </text>
+              <g v-for="line in panel.chart.lines" :key="line.name">
+                <polyline
+                  :points="line.points"
+                  fill="none"
+                  :stroke="line.color"
+                  stroke-width="2"
+                  stroke-linejoin="round"
+                />
+                <circle
+                  v-for="(dot, index) in line.dots"
+                  :key="index"
+                  :cx="dot.x"
+                  :cy="dot.y"
+                  r="2.5"
+                  :fill="line.color"
+                >
+                  <title>{{ line.name }} {{ money(dot.value) }}</title>
+                </circle>
+              </g>
+            </svg>
+            <ul class="bill-legend bill-chart-legend">
+              <li v-for="line in panel.chart.lines" :key="line.name">
+                <i :style="{ background: line.color }"></i>
+                <span>{{ line.name }}</span>
+              </li>
+            </ul>
+          </template>
+        </div>
       </div>
     </template>
   </section>
@@ -585,6 +751,24 @@ const insights = computed(() => {
 }
 .bill-insights {
   grid-column: 1 / -1;
+}
+.bill-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.bill-chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.bill-chart-axis {
+  fill: var(--muted);
+  font-size: 10px;
+}
+.bill-legend.bill-chart-legend {
+  display: flex;
+  gap: 16px;
+  margin-top: 6px;
 }
 .bill-insights ul {
   margin: 0;

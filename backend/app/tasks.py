@@ -18,7 +18,10 @@ KLINE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 SPARK_BATCH = 20  # Yahoo spark 单次最多 20 个标的
 LIVE_TTL = 5
-SYMBOL_PATTERN = re.compile(r"[A-Z][A-Z0-9.-]{0,14}(?:=X)?")
+SYMBOL_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.-]{0,14}(?:=X)?")
+MAX_SYMBOL_LENGTH = 16  # 数据库 symbol 列长度
+MAX_BAD_BAR_RATIO = 0.02
+BAR_REPAIR_TOLERANCE = 0.01
 # 收益率指数可为 0 或负值（如 2020 年 3 月 ^IRX）
 YIELD_INDICES = ("^IRX", "^FVX", "^TNX", "^TYX")
 PERIOD_DAYS = {
@@ -71,9 +74,7 @@ def _is_live(symbol: str) -> bool:
 
 
 def _valid_symbol(symbol: str) -> bool:
-    return symbol in (
-        "^NDX", "^GSPC", "^IRX", "^FVX", "^TNX", "^TYX", "^FTSE", "^N225", "^KS11",
-    ) or bool(SYMBOL_PATTERN.fullmatch(symbol))
+    return len(symbol) <= MAX_SYMBOL_LENGTH and bool(SYMBOL_PATTERN.fullmatch(symbol))
 
 
 async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
@@ -102,7 +103,9 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
     timestamps = instrument.get("timestamp") or []
     values = instrument["indicators"]["quote"][0]
     daily = interval == "1d"
+    floor = -math.inf if symbol in YIELD_INDICES else 0
     rows = []
+    invalid = 0
     for index, timestamp in enumerate(timestamps):
         raw_prices = [values[field][index] for field in ("open", "high", "low", "close")]
         raw_volume = values["volume"][index]
@@ -112,12 +115,20 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
         date = bar_time.date().isoformat() if daily else bar_time.isoformat()
         prices = [float(value) for value in raw_prices]
         volume = float(raw_volume)
-        if not all(math.isfinite(value) for value in [*prices, volume]):
-            raise ValueError("Non-finite market data")
         open_price, high, low, close_price = prices
-        floor = -math.inf if symbol in YIELD_INDICES else 0
-        if not (floor < low <= min(open_price, close_price) <= max(open_price, close_price) <= high) or volume < 0:
-            raise ValueError("Invalid OHLCV data")
+        # Yahoo 汇率等数据常见开/收盘价略超出高低点（1% 内），修正而非丢弃
+        slack = max(abs(high), abs(low)) * BAR_REPAIR_TOLERANCE
+        if not (
+            all(math.isfinite(value) for value in [*prices, volume])
+            and floor < low <= high
+            and low - slack <= min(open_price, close_price)
+            and max(open_price, close_price) <= high + slack
+            and volume >= 0
+        ):
+            invalid += 1
+            continue
+        low = min(low, open_price, close_price)
+        high = max(high, open_price, close_price)
         row = {
             "date": date,
             "open": open_price,
@@ -129,6 +140,11 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
         if not daily:
             row["ts"] = int(timestamp)
         rows.append(row)
+    # 个别异常 K 线跳过；异常过多说明整体数据不可信
+    if invalid > (invalid + len(rows)) * MAX_BAD_BAR_RATIO:
+        raise ValueError("Invalid OHLCV data")
+    if invalid:
+        logger.warning("%s 跳过 %d 根异常 K 线", symbol, invalid)
     rows = sorted({row["date"]: row for row in rows}.values(), key=lambda row: row["date"])
     if daily:
         today = datetime.now(market_zone).date()

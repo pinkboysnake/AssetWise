@@ -1,5 +1,7 @@
-// 扩展策略回测：按收盘价成交，不计手续费与滑点；资金类策略以 1 万元起始，现金不计息
+// 回测口径：按收盘价成交，每笔买卖收手续费；资金类策略以 1 万元起始，空仓现金按美债13周收益率计息
 const CAPITAL = 10000;
+export const FEE_RATE = 0.001;
+const MIN_ANNUALIZE_DAYS = 90;
 const DAY_MS = 86400000;
 const YIELDS = ["^IRX", "^FVX", "^TNX", "^TYX"];
 const BASKET = [
@@ -9,6 +11,12 @@ const BASKET = [
   ["^N225", "日经225"],
   ["^KS11", "KOSPI"],
 ];
+// 非美元指数换算美元：[汇率代码, 报价是否为“1 外币 = x 美元”]
+const FX_TO_USD = {
+  "^FTSE": ["GBPUSD=X", true],
+  "^N225": ["JPY=X", false],
+  "^KS11": ["KRW=X", false],
+};
 const LABELS = {
   ...Object.fromEntries(BASKET),
   "BTC-USD": "比特币",
@@ -26,7 +34,11 @@ export function pairBenchmark(symbol) {
 }
 
 export function referenceSymbols(symbol) {
-  const codes = [...BASKET.map(([code]) => code), "^IRX"];
+  const codes = [
+    ...BASKET.map(([code]) => code),
+    "^IRX",
+    ...Object.values(FX_TO_USD).map(([code]) => code),
+  ];
   const pair = pairBenchmark(symbol);
   if (pair && !codes.includes(pair)) codes.push(pair);
   return codes;
@@ -91,6 +103,83 @@ const statTrades = (count, wins) => ({
   label: "交易次数 · 胜率",
   value: count ? `${count} 次 · ${Math.round((wins / count) * 100)}%` : "0 次",
 });
+const statAnnual = (value) => ({
+  label: "年化收益",
+  value: pct(value),
+  className: Number.isFinite(value) ? tone(value) : "",
+});
+const statSharpe = (value) => ({
+  label: "夏普比率",
+  value: Number.isFinite(value) ? value.toFixed(2) : "—",
+  className: Number.isFinite(value) ? tone(value) : "",
+});
+
+// 资金加权年化收益（XIRR）：flows 按日期升序，投入为负、取回与期末市值为正
+export function xirr(flows) {
+  if (flows.length < 2) return null;
+  const first = Date.parse(flows[0].date);
+  const years = flows.map(
+    (flow) => (Date.parse(flow.date) - first) / DAY_MS / 365,
+  );
+  const npv = (rate) =>
+    flows.reduce(
+      (sum, flow, i) => sum + flow.amount / (1 + rate) ** years[i],
+      0,
+    );
+  let low = -0.9999;
+  let high = 1000;
+  const lowValue = npv(low);
+  if (!Number.isFinite(lowValue) || lowValue * npv(high) > 0) return null;
+  for (let step = 0; step < 100; step++) {
+    const mid = (low + high) / 2;
+    if (npv(mid) * lowValue > 0) low = mid;
+    else high = mid;
+  }
+  return (low + high) / 2;
+}
+
+// 持有不足 3 个月时年化会被严重放大，不计算
+function annualize(flows) {
+  const meaningful = flows.filter((flow) => flow.amount);
+  if (
+    meaningful.length < 2 ||
+    dayGap(meaningful[0].date, meaningful.at(-1).date) < MIN_ANNUALIZE_DAYS
+  )
+    return null;
+  return xirr(meaningful);
+}
+
+function capitalMetrics(ctx, equity, curve) {
+  const annualized = annualize([
+    { date: ctx.dates[ctx.start], amount: -CAPITAL },
+    { date: ctx.dates.at(-1), amount: equity },
+  ]);
+  const changes = [];
+  for (let i = 1; i < curve.length; i++)
+    if (curve[i - 1] > 0) changes.push(curve[i] / curve[i - 1] - 1);
+  const years = dayGap(ctx.dates[ctx.start], ctx.dates.at(-1)) / 365;
+  if (changes.length < 20 || years <= 0 || annualized === null)
+    return { annualized, sharpe: null };
+  const mean = changes.reduce((sum, value) => sum + value, 0) / changes.length;
+  const variance =
+    changes.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
+    changes.length;
+  const volatility = Math.sqrt((variance * changes.length) / years);
+  return {
+    annualized,
+    sharpe: volatility > 0 ? (annualized - ctx.riskFree) / volatility : null,
+  };
+}
+
+function cashGrowth(dates, bills) {
+  const growth = new Array(dates.length).fill(1);
+  if (!bills) return growth;
+  for (let i = 1; i < dates.length; i++)
+    if (bills[i - 1] !== null)
+      growth[i] =
+        (1 + bills[i - 1] / 100) ** (dayGap(dates[i - 1], dates[i]) / 365);
+  return growth;
+}
 
 function sma(values, n) {
   const out = new Array(values.length).fill(null);
@@ -214,7 +303,8 @@ function align(dates, rows) {
   return out;
 }
 
-function runSignals({ series, start }, decide) {
+function runSignals(ctx, decide) {
+  const { series, start, growth } = ctx;
   let cash = CAPITAL;
   let shares = 0;
   let open = null;
@@ -223,38 +313,47 @@ function runSignals({ series, start }, decide) {
   const trades = [];
   const buys = [];
   const sells = [];
+  const curve = [];
   for (let i = start; i < series.length; i++) {
     const { date, close } = series[i];
+    if (i > start) cash *= growth[i];
     const want = decide(i, open !== null);
     if (want && !open) {
-      shares = cash / close;
+      shares = (cash * (1 - FEE_RATE)) / close;
       cash = 0;
       open = { date, price: close };
       buys.push({ date, price: close });
     } else if (!want && open) {
-      cash = shares * close;
+      cash = shares * close * (1 - FEE_RATE);
       shares = 0;
       trades.push({ entry: open, exit: { date, price: close } });
       sells.push({ date, price: close });
       open = null;
     }
     const equity = cash + shares * close;
+    curve.push(equity);
     peak = Math.max(peak, equity);
     maxDrawdown = Math.max(maxDrawdown, 1 - equity / peak);
   }
   return {
-    equity: cash + shares * series.at(-1).close,
+    equity: curve.at(-1),
     trades,
     open,
     buys,
     sells,
     maxDrawdown,
+    curve,
   };
 }
 
 function timingCard(ctx, { name, tag, group, result }) {
   const last = ctx.series.at(-1);
   const ret = result.equity / CAPITAL - 1;
+  const { annualized, sharpe } = capitalMetrics(
+    ctx,
+    result.equity,
+    result.curve,
+  );
   const { trades, open } = result;
   const wins = trades.filter(
     (trade) => trade.exit.price > trade.entry.price,
@@ -265,6 +364,7 @@ function timingCard(ctx, { name, tag, group, result }) {
     tag,
     group,
     return: ret,
+    annualized,
     profit: result.equity - CAPITAL,
     buys: result.buys,
     sells: result.sells,
@@ -278,9 +378,11 @@ function timingCard(ctx, { name, tag, group, result }) {
         : { type: "hold", text: "所选范围内未触发买入" },
     stats: [
       statReturn(ret),
+      statAnnual(annualized),
       statProfit(result.equity - CAPITAL),
       statHold(ctx.buyHold),
       statDrawdown(result.maxDrawdown),
+      statSharpe(sharpe),
       statTrades(trades.length, wins),
     ],
     rows: all
@@ -407,6 +509,7 @@ function pairCard(ctx) {
   };
   let equity = CAPITAL;
   let base = CAPITAL;
+  let opened = CAPITAL;
   let side = 0;
   let entry = null;
   let peak = CAPITAL;
@@ -414,39 +517,48 @@ function pairCard(ctx) {
   const trades = [];
   const buys = [];
   const sells = [];
+  const curve = [];
   for (let i = start; i < series.length; i++) {
     const { date, close } = series[i];
     if (side)
       equity = base * (1 + side * (close / entry.a - other[i] / entry.b));
+    else if (i > start) equity *= ctx.growth[i];
     const z = zScore(i);
     if (z !== null) {
       if (!side && Math.abs(z) >= 2) {
         side = z < 0 ? 1 : -1;
-        base = equity;
+        opened = equity;
+        // 两条腿各收一次手续费
+        base = equity * (1 - 2 * FEE_RATE);
+        equity = base;
         entry = { date, a: close, b: other[i] };
         (side > 0 ? buys : sells).push({ date, price: close });
       } else if (side && side * z >= 0) {
-        trades.push({ entry, side, exit: date, ret: equity / base - 1 });
+        equity *= 1 - 2 * FEE_RATE;
+        trades.push({ entry, side, exit: date, ret: equity / opened - 1 });
         (side > 0 ? sells : buys).push({ date, price: close });
         side = 0;
         entry = null;
       }
     }
+    curve.push(equity);
     peak = Math.max(peak, equity);
     maxDrawdown = Math.max(maxDrawdown, 1 - equity / peak);
   }
   const label = LABELS[code] || code;
   const ret = equity / CAPITAL - 1;
+  const { annualized, sharpe } = capitalMetrics(ctx, equity, curve);
   const sideText = (value) =>
     value > 0 ? `多${ctx.symbol}·空${code}` : `空${ctx.symbol}·多${code}`;
   const all = side
-    ? [...trades, { entry, side, exit: null, ret: equity / base - 1 }]
+    ? [...trades, { entry, side, exit: null, ret: equity / opened - 1 }]
     : trades;
   return {
     name: "配对交易·统计套利",
     tag: `与${label}配对 · 60日价比Z值≤-2做多价差、≥2做空价差，回到均值平仓 · 资金1万元`,
     group: "均值回归类",
     return: ret,
+    annualized,
     profit: equity - CAPITAL,
     buys,
     sells,
@@ -460,9 +572,11 @@ function pairCard(ctx) {
         : { type: "hold", text: "所选范围内未触发开仓" },
     stats: [
       statReturn(ret),
+      statAnnual(annualized),
       statProfit(equity - CAPITAL),
       { label: "配对标的", value: label },
       statDrawdown(maxDrawdown),
+      statSharpe(sharpe),
       statTrades(trades.length, trades.filter((trade) => trade.ret > 0).length),
     ],
     rows: all
@@ -531,16 +645,30 @@ function best(assets, score, direction) {
   return pick;
 }
 
+// 非美元指数按当日汇率换算为美元，缺汇率数据时返回 null
+function usdCloses(ctx, code, closes) {
+  const fx = FX_TO_USD[code];
+  if (!fx) return closes;
+  const rows = ctx.reference[fx[0]];
+  if (!rows?.length) return null;
+  const rates = align(ctx.dates, rows);
+  return closes.map((close, i) =>
+    close && rates[i] ? (fx[1] ? close * rates[i] : close / rates[i]) : null,
+  );
+}
+
 function basketAssets(ctx) {
   const assets = [];
   for (const [code, label] of BASKET) {
-    if (code === ctx.symbol) {
-      assets.push({ symbol: code, label, closes: ctx.closes });
-      continue;
-    }
-    const rows = ctx.reference[code];
-    if (!rows?.length) return null;
-    assets.push({ symbol: code, label, closes: align(ctx.dates, rows) });
+    const rows = code === ctx.symbol ? null : ctx.reference[code];
+    if (code !== ctx.symbol && !rows?.length) return null;
+    const closes = usdCloses(
+      ctx,
+      code,
+      code === ctx.symbol ? ctx.closes : align(ctx.dates, rows),
+    );
+    if (!closes) return null;
+    assets.push({ symbol: code, label, closes });
   }
   if (
     !isYield(ctx.symbol) &&
@@ -551,28 +679,33 @@ function basketAssets(ctx) {
 }
 
 // 每月初按 pick 选出持有的资产（null 表示持有现金）
-function runRotation({ start, dates }, pick) {
+function runRotation({ start, dates, growth }, pick) {
   let equity = CAPITAL;
   let units = 0;
   let current = null;
   let peak = CAPITAL;
   let maxDrawdown = 0;
   const segments = [];
+  const curve = [];
   for (let i = start; i < dates.length; i++) {
     if (current?.asset) equity = units * current.asset.closes[i];
+    else if (i > start) equity *= growth[i];
     if (i === start || monthStart(dates, i)) {
       const next = pick(i);
       if (!current || next !== current.asset) {
+        if (current?.asset) equity *= 1 - FEE_RATE;
+        if (next) equity *= 1 - FEE_RATE;
         if (current) current.end = i;
         current = { asset: next, start: i, end: null };
         segments.push(current);
         units = next ? equity / next.closes[i] : 0;
       }
     }
+    curve.push(equity);
     peak = Math.max(peak, equity);
     maxDrawdown = Math.max(maxDrawdown, 1 - equity / peak);
   }
-  return { equity, segments, maxDrawdown };
+  return { equity, segments, maxDrawdown, curve };
 }
 
 function rotationCard(ctx, { name, tag, group, result }) {
@@ -589,11 +722,17 @@ function rotationCard(ctx, { name, tag, group, result }) {
   );
   const now = result.segments.at(-1);
   const ret = result.equity / CAPITAL - 1;
+  const { annualized, sharpe } = capitalMetrics(
+    ctx,
+    result.equity,
+    result.curve,
+  );
   return {
     name,
     tag,
     group,
     return: ret,
+    annualized,
     profit: result.equity - CAPITAL,
     buys: own.map((segment) => ({
       date: dates[segment.start],
@@ -613,9 +752,11 @@ function rotationCard(ctx, { name, tag, group, result }) {
       : { type: "hold", text: "当前持有现金" },
     stats: [
       statReturn(ret),
+      statAnnual(annualized),
       statProfit(result.equity - CAPITAL),
       statHold(ctx.buyHold),
       statDrawdown(result.maxDrawdown),
+      statSharpe(sharpe),
       {
         label: "切换次数",
         value: `${Math.max(result.segments.length - 1, 0)} 次`,
@@ -645,7 +786,7 @@ function rotationMomentumCard(ctx) {
   );
   return rotationCard(ctx, {
     name: "指数轮动·3个月动量",
-    tag: `每月初持有近3个月涨幅最大者（${assets.map((asset) => asset.label).join("/")}，本币计价）· 资金1万元`,
+    tag: `每月初持有近3个月涨幅最大者（${assets.map((asset) => asset.label).join("/")}，换算美元）· 资金1万元`,
     group: "动量与轮动类",
     result,
   });
@@ -657,7 +798,9 @@ function dualMomentumCard(ctx) {
   const benchmark = ctx.reference[code];
   const bills = ctx.reference["^IRX"];
   if (!benchmark?.length || !bills?.length) return null;
-  const own = { symbol: ctx.symbol, label: ctx.label, closes: ctx.closes };
+  const ownCloses = usdCloses(ctx, ctx.symbol, ctx.closes);
+  if (!ownCloses) return null;
+  const own = { symbol: ctx.symbol, label: ctx.label, closes: ownCloses };
   const other = {
     symbol: code,
     label: LABELS[code],
@@ -701,31 +844,40 @@ function valueAveragingCard(ctx) {
   const ops = [];
   const buys = [];
   const sells = [];
+  const flows = [];
   for (let i = start; i < series.length; i++) {
     if (i !== start && !monthStart(dates, i)) continue;
     const { date, close } = series[i];
     months++;
     const target = step * months;
     const amount = target - shares * close;
-    shares = target / close;
     if (amount >= 0) {
+      shares += (amount * (1 - FEE_RATE)) / close;
       invested += amount;
       maxBuy = Math.max(maxBuy, amount);
       buys.push({ date, price: close });
+      flows.push({ date, amount: -amount });
     } else {
-      withdrawn -= amount;
+      shares += amount / close;
+      withdrawn -= amount * (1 - FEE_RATE);
       sells.push({ date, price: close });
+      flows.push({ date, amount: -amount * (1 - FEE_RATE) });
     }
     ops.push({ date, amount, target });
   }
   const value = shares * series.at(-1).close;
   const profit = value + withdrawn - invested;
   const ret = invested ? profit / invested : null;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
   return {
     name: "价值平均定投·每月2000元",
     tag: "目标市值每月增加2000元，月初补足差额、超出部分卖出",
     group: "定投类",
     return: ret,
+    annualized,
     profit,
     buys,
     sells,
@@ -735,6 +887,7 @@ function valueAveragingCard(ctx) {
     },
     stats: [
       statReturn(ret, "定投收益"),
+      statAnnual(annualized),
       statProfit(profit),
       { label: "投入金额", value: `${money(invested)} 元` },
       { label: "卖出取回", value: `${money(withdrawn)} 元` },
@@ -757,12 +910,12 @@ function valueAveragingCard(ctx) {
 }
 
 function gridCard(ctx) {
-  const { series, start } = ctx;
+  const { series, start, growth } = ctx;
   const step = Math.log(1.05);
   const base = series[start].close;
   const lot = CAPITAL / 10 / base;
   let lots = 5;
-  let cash = CAPITAL - lots * lot * base;
+  let cash = CAPITAL - lots * lot * base * (1 + FEE_RATE);
   let level = 0;
   let peak = CAPITAL;
   let maxDrawdown = 0;
@@ -773,20 +926,22 @@ function gridCard(ctx) {
   ];
   const buys = [{ date: series[start].date, price: base }];
   const sells = [];
+  const curve = [cash + lots * lot * base];
   for (let i = start + 1; i < series.length; i++) {
     const { date, close } = series[i];
+    cash *= growth[i];
     const position = Math.log(close / base) / step;
     const down = Math.ceil(position - 1e-9);
     const up = Math.floor(position + 1e-9);
     if (down < level) {
       const count = Math.min(
         level - down,
-        Math.floor(cash / (lot * close) + 1e-9),
+        Math.floor(cash / (lot * close * (1 + FEE_RATE)) + 1e-9),
       );
       level = down;
       if (count > 0) {
         lots += count;
-        cash -= count * lot * close;
+        cash -= count * lot * close * (1 + FEE_RATE);
         buyCount++;
         buys.push({ date, price: close });
         trades.push({ date, count, close });
@@ -796,23 +951,26 @@ function gridCard(ctx) {
       level = up;
       if (count > 0) {
         lots -= count;
-        cash += count * lot * close;
+        cash += count * lot * close * (1 - FEE_RATE);
         sellCount++;
         sells.push({ date, price: close });
         trades.push({ date, count: -count, close });
       }
     }
     const equity = cash + lots * lot * close;
+    curve.push(equity);
     peak = Math.max(peak, equity);
     maxDrawdown = Math.max(maxDrawdown, 1 - equity / peak);
   }
-  const equity = cash + lots * lot * series.at(-1).close;
+  const equity = curve.at(-1);
   const ret = equity / CAPITAL - 1;
+  const { annualized, sharpe } = capitalMetrics(ctx, equity, curve);
   return {
     name: "网格交易·5%",
     tag: "以区间首日收盘价为基准，每跌5%买1格、每涨5%卖1格（每格1000元），初始半仓",
     group: "仓位管理类",
     return: ret,
+    annualized,
     profit: equity - CAPITAL,
     buys,
     sells,
@@ -822,9 +980,11 @@ function gridCard(ctx) {
     },
     stats: [
       statReturn(ret),
+      statAnnual(annualized),
       statProfit(equity - CAPITAL),
       statHold(ctx.buyHold),
       statDrawdown(maxDrawdown),
+      statSharpe(sharpe),
       { label: "成交次数", value: `买 ${buyCount} · 卖 ${sellCount}` },
     ],
     rows: trades
@@ -847,7 +1007,7 @@ function gridCard(ctx) {
   };
 }
 
-function runWeights({ series, start }, weightAt, rebalance) {
+function runWeights({ series, start, growth }, weightAt, rebalance) {
   let cash = CAPITAL;
   let shares = 0;
   let peak = CAPITAL;
@@ -855,21 +1015,28 @@ function runWeights({ series, start }, weightAt, rebalance) {
   const changes = [];
   const buys = [];
   const sells = [];
+  const curve = [];
   for (let i = start; i < series.length; i++) {
     const { date, close } = series[i];
+    if (i > start) cash *= growth[i];
     const equity = cash + shares * close;
     const weight = i === start || rebalance(i) ? weightAt(i) : null;
     if (weight !== null) {
-      const amount = equity * weight - shares * close;
+      const amount = Math.min(
+        equity * weight - shares * close,
+        cash / (1 + FEE_RATE),
+      );
       if (Math.abs(amount) >= equity * 0.005) {
         (amount > 0 ? buys : sells).push({ date, price: close });
         changes.push({ date, amount, weight });
-        shares = (equity * weight) / close;
-        cash = equity - shares * close;
+        shares += amount / close;
+        cash -= amount + Math.abs(amount) * FEE_RATE;
       }
     }
-    peak = Math.max(peak, equity);
-    maxDrawdown = Math.max(maxDrawdown, 1 - equity / peak);
+    const after = cash + shares * close;
+    curve.push(after);
+    peak = Math.max(peak, after);
+    maxDrawdown = Math.max(maxDrawdown, 1 - after / peak);
   }
   const close = series.at(-1).close;
   const equity = cash + shares * close;
@@ -881,16 +1048,23 @@ function runWeights({ series, start }, weightAt, rebalance) {
     buys,
     sells,
     maxDrawdown,
+    curve,
   };
 }
 
 function weightCard(ctx, { name, tag, result }) {
   const ret = result.equity / CAPITAL - 1;
+  const { annualized, sharpe } = capitalMetrics(
+    ctx,
+    result.equity,
+    result.curve,
+  );
   return {
     name,
     tag,
     group: "仓位管理类",
     return: ret,
+    annualized,
     profit: result.equity - CAPITAL,
     buys: result.buys,
     sells: result.sells,
@@ -900,9 +1074,11 @@ function weightCard(ctx, { name, tag, result }) {
     },
     stats: [
       statReturn(ret),
+      statAnnual(annualized),
       statProfit(result.equity - CAPITAL),
       statHold(ctx.buyHold),
       statDrawdown(result.maxDrawdown),
+      statSharpe(sharpe),
       { label: "调仓次数", value: `${result.changes.length} 次` },
     ],
     rows: result.changes
@@ -1003,18 +1179,355 @@ function multiFactorCard(ctx) {
   });
 }
 
-export function buildExtraStrategies({
+const DCA_AMOUNT = 100;
+
+function dcaStats(ret, annualized, profit, buyHold, days, invested) {
+  return [
+    statReturn(ret, "定投收益"),
+    statAnnual(annualized),
+    statProfit(profit),
+    { label: "定投起持有", value: pct(buyHold), className: tone(buyHold) },
+    { label: "定投天数", value: `${days} 天` },
+    { label: "投入金额", value: `${invested.toLocaleString("en-US")} 元` },
+  ];
+}
+
+// 收盘低于均线的交易日定投 100 元，回到均线上方停止
+function maDcaCard(ctx, name, tag, period) {
+  const { series, start, dates, closes } = ctx;
+  const average = sma(closes, period);
+  const windows = [];
+  const buys = [];
+  const flows = [];
+  let current = null;
+  for (let i = 0; i < series.length; i++) {
+    const below = average[i] !== null && closes[i] < average[i];
+    if (below && !current)
+      current = { start: dates[i], end: dates[i], days: 0, shares: 0 };
+    else if (below) current.end = dates[i];
+    else if (current) {
+      windows.push(current);
+      current = null;
+    }
+    if (below && i >= start) {
+      current.days++;
+      current.shares += (DCA_AMOUNT * (1 - FEE_RATE)) / closes[i];
+      buys.push({ date: dates[i], price: closes[i] });
+      flows.push({ date: dates[i], amount: -DCA_AMOUNT });
+    }
+  }
+  if (current) windows.push(current);
+  const active = windows.filter((window) => window.days > 0);
+  const lastClose = closes.at(-1);
+  const invested = buys.length * DCA_AMOUNT;
+  const value =
+    active.reduce((sum, window) => sum + window.shares, 0) * lastClose;
+  const ret = invested ? value / invested - 1 : null;
+  const profit = invested ? value - invested : null;
+  const buyHold = lastClose / (buys.length ? buys[0].price : closes[start]) - 1;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
+  return {
+    name,
+    tag,
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit,
+    buys,
+    latest: invested
+      ? {
+          type: "buy",
+          text: `${active.length} 段定投窗口 · 共 ${invested} 元`,
+        }
+      : { type: "hold", text: "所选范围内无定投机会" },
+    stats: dcaStats(ret, annualized, profit, buyHold, buys.length, invested),
+    rows: active
+      .slice(-6)
+      .reverse()
+      .map((window) => {
+        const windowReturn =
+          (window.shares * lastClose) / (window.days * DCA_AMOUNT) - 1;
+        return {
+          left:
+            window.start === window.end
+              ? window.start
+              : `${window.start} ~ ${window.end}`,
+          center: `定投${window.days}天 · ${(window.days * DCA_AMOUNT).toLocaleString("en-US")}元`,
+          centerClass: "positive",
+          right: pct(windowReturn),
+          rightClass: tone(windowReturn),
+        };
+      }),
+  };
+}
+
+// 每日 100 元，每低于 MA20/60/120 一条多投 25 元、每高于一条少投 25 元
+function gradientDcaCard(ctx) {
+  const { series, start, dates, closes } = ctx;
+  const averages = [20, 60, 120].map((period) => sma(closes, period));
+  let invested = 0;
+  let shares = 0;
+  let minAmount = Infinity;
+  let maxAmount = -Infinity;
+  const dayRows = [];
+  const flows = [];
+  for (let i = start; i < series.length; i++) {
+    const ready = averages.filter((average) => average[i] !== null);
+    const below = ready.filter((average) => closes[i] < average[i]).length;
+    const amount = DCA_AMOUNT + below * 25 - (ready.length - below) * 25;
+    invested += amount;
+    shares += (amount * (1 - FEE_RATE)) / closes[i];
+    minAmount = Math.min(minAmount, amount);
+    maxAmount = Math.max(maxAmount, amount);
+    dayRows.push({ date: dates[i], amount, close: closes[i] });
+    flows.push({ date: dates[i], amount: -amount });
+  }
+  const lastClose = closes.at(-1);
+  const value = shares * lastClose;
+  const ret = invested ? value / invested - 1 : null;
+  const profit = invested ? value - invested : null;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
+  const days = dayRows.length;
+  return {
+    name: "我的策略·均线梯度定投",
+    tag: `每日100元 ± 25×低于/高于MA20·60·120 (${minAmount}~${maxAmount}元)`,
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit,
+    buys: dayRows.map((row) => ({ date: row.date, price: row.close })),
+    latest: days
+      ? {
+          type: "buy",
+          text: `${days} 个交易日 · 共投入 ${invested.toLocaleString("en-US")} 元 · 日均 ${(invested / days).toFixed(0)} 元`,
+        }
+      : { type: "hold", text: "所选范围内数据不足" },
+    stats: dcaStats(ret, annualized, profit, ctx.buyHold, days, invested),
+    rows: dayRows
+      .slice(-6)
+      .reverse()
+      .map((row) => ({
+        left: row.date,
+        center: `当日投 ${row.amount} 元`,
+        centerClass: row.amount > DCA_AMOUNT ? "positive" : "negative",
+        right: pct(lastClose / row.close - 1),
+        rightClass: tone(lastClose / row.close - 1),
+      })),
+  };
+}
+
+function regularDcaCard(ctx) {
+  const { series, start, dates, closes } = ctx;
+  const window = series.slice(start);
+  const invested = window.length * DCA_AMOUNT;
+  const value =
+    window.reduce(
+      (sum, row) => sum + (DCA_AMOUNT * (1 - FEE_RATE)) / row.close,
+      0,
+    ) * closes.at(-1);
+  const ret = value / invested - 1;
+  const annualized = annualize([
+    ...window.map((row) => ({ date: row.date, amount: -DCA_AMOUNT })),
+    { date: dates.at(-1), amount: value },
+  ]);
+  return {
+    name: "普通定投·每日100元",
+    tag: "每个交易日定投100元",
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit: value - invested,
+    buys: window.map((row) => ({ date: row.date, price: row.close })),
+    latest: {
+      type: "buy",
+      text: `${window[0].date} 起每日定投 · 共 ${invested.toLocaleString("en-US")} 元`,
+    },
+    stats: dcaStats(
+      ret,
+      annualized,
+      value - invested,
+      ctx.buyHold,
+      window.length,
+      invested,
+    ),
+    rows: [
+      {
+        left: `${window[0].date} ~ ${window.at(-1).date}`,
+        center: "每日定投100元",
+        centerClass: "positive",
+        right: pct(ret),
+        rightClass: tone(ret),
+      },
+    ],
+  };
+}
+
+function percentileOfSorted(sorted, percent) {
+  const position = ((sorted.length - 1) * percent) / 100;
+  const lower = Math.floor(position);
+  const upper = Math.ceil(position);
+  if (lower === upper) return sorted[lower];
+  const fraction = position - lower;
+  return sorted[lower] * (1 - fraction) + sorted[upper] * fraction;
+}
+
+// 156 周均线倍数 ≤ 1 进入底部区开始定投，倍数达到近 4 年 80 分位（顶部区）停止
+function btcCard(ctx) {
+  const { series, start, dates } = ctx;
+  if (ctx.symbol !== "BTC-USD" || series.length < 1200) return null;
+  const lenBars = 1092;
+  const rankBars = 1460;
+  const average = sma(ctx.closes, lenBars);
+  const mults = [];
+  const sortedMults = [];
+  const insertSorted = (value) => {
+    let low = 0;
+    let high = sortedMults.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (sortedMults[mid] < value) low = mid + 1;
+      else high = mid;
+    }
+    sortedMults.splice(low, 0, value);
+  };
+  const bands = new Array(series.length).fill(null);
+  for (let i = 0; i < series.length; i++) {
+    if (average[i] === null) continue;
+    const mult = series[i].close / average[i];
+    mults.push(mult);
+    insertSorted(mult);
+    if (mults.length > rankBars) {
+      const position = sortedMults.indexOf(mults.shift());
+      if (position >= 0) sortedMults.splice(position, 1);
+    }
+    const topMult =
+      sortedMults.length >= Math.round(rankBars * 0.8)
+        ? percentileOfSorted(sortedMults, 80)
+        : null;
+    bands[i] = {
+      date: dates[i],
+      bottom: average[i],
+      top: topMult === null ? null : average[i] * topMult,
+      mult,
+      zone:
+        mult <= 1
+          ? "bottom"
+          : topMult !== null && mult >= topMult
+            ? "top"
+            : "middle",
+    };
+  }
+  const buys = [];
+  const sells = [];
+  const windows = [];
+  const transitions = [];
+  const flows = [];
+  let current = null;
+  let active = false;
+  let invested = 0;
+  let shares = 0;
+  for (let i = 0; i < series.length; i++) {
+    const band = bands[i];
+    if (!band) continue;
+    // 底部区开始定投、顶部区才停止，中间区沿用之前的状态
+    const wasActive = active;
+    if (band.zone === "bottom") active = true;
+    else if (band.zone === "top") active = false;
+    if (i < start) continue;
+    const close = series[i].close;
+    if (active !== wasActive) {
+      transitions.push({
+        type: active ? "bottom" : "top",
+        date: band.date,
+        mult: band.mult,
+      });
+      if (!active) sells.push({ date: band.date, price: close });
+    }
+    if (active) {
+      if (!current) current = { start: band.date, days: 0 };
+      current.days++;
+      invested += DCA_AMOUNT;
+      shares += (DCA_AMOUNT * (1 - FEE_RATE)) / close;
+      buys.push({ date: band.date, price: close });
+      flows.push({ date: band.date, amount: -DCA_AMOUNT });
+    } else if (current) {
+      windows.push(current);
+      current = null;
+    }
+  }
+  if (current) windows.push(current);
+  const lastBand = bands.filter(Boolean).at(-1);
+  const lastClose = series.at(-1).close;
+  const value = shares * lastClose;
+  const ret = invested ? value / invested - 1 : null;
+  const profit = invested ? value - invested : null;
+  const buyHold = buys.length ? lastClose / buys[0].price - 1 : null;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
+  return {
+    name: "BTC·156周均线倍数定投",
+    tag: "156周均线倍数≤1 日投100元 · 进入顶部区停止",
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit,
+    buys,
+    sells,
+    bands: bands.filter(Boolean),
+    latestMult: lastBand ? lastBand.mult : null,
+    latestZone: lastBand ? lastBand.zone : null,
+    latest: invested
+      ? {
+          type: "buy",
+          text: `${windows.length} 段定投窗口 · 共 ${invested} 元`,
+        }
+      : { type: "hold", text: "所选范围内无底部区定投机会" },
+    stats: dcaStats(ret, annualized, profit, buyHold, buys.length, invested),
+    rows: transitions
+      .slice(-6)
+      .reverse()
+      .map((transition) => ({
+        left: transition.date,
+        center:
+          transition.type === "bottom"
+            ? "进入底部区 · 开始定投"
+            : "进入顶部区 · 停止定投",
+        centerClass: transition.type === "bottom" ? "positive" : "negative",
+        right: `${transition.mult.toFixed(2)} 倍`,
+        rightClass: transition.type === "bottom" ? "positive" : "negative",
+      })),
+  };
+}
+
+// 收益率指数等含 0 或负值的序列不能当价格回测
+export const backtestable = (series) => series.every((row) => row.close > 0);
+
+export function buildStrategies({
   series,
   windowStart,
   symbol,
   label,
   reference,
 }) {
+  if (series.length < 60 || !backtestable(series)) return [];
   const start = series.findIndex((row) => row.date >= windowStart);
   if (start < 0 || series.length - start < 2) return [];
   const dates = series.map((row) => row.date);
   const closes = series.map((row) => row.close);
-  if (closes.some((close) => !(close > 0))) return [];
+  const bills = reference["^IRX"]?.length
+    ? align(dates, reference["^IRX"])
+    : null;
+  const windowBills = bills
+    ? bills.slice(start).filter((value) => value !== null)
+    : [];
   const ctx = {
     series,
     start,
@@ -1026,6 +1539,12 @@ export function buildExtraStrategies({
     lag91: lagIndex(dates, 91),
     lag365: lagIndex(dates, 365),
     buyHold: closes.at(-1) / closes[start] - 1,
+    growth: cashGrowth(dates, bills),
+    riskFree: windowBills.length
+      ? windowBills.reduce((sum, value) => sum + value, 0) /
+        windowBills.length /
+        100
+      : 0,
   };
   const ema12 = ema(closes, 12);
   const ema26 = ema(closes, 26);
@@ -1033,6 +1552,27 @@ export function buildExtraStrategies({
   const dea = ema(dif, 9);
   const warm = (values) => values.map((value, i) => (i < 33 ? null : value));
   return [
+    maDcaCard(
+      ctx,
+      "我的策略·120均线定投",
+      "MA120 · 跌破日定投100元 / 涨回停止",
+      120,
+    ),
+    maDcaCard(
+      ctx,
+      "我的策略·20均线定投",
+      "MA20 · 跌破日定投100元 / 涨回停止",
+      20,
+    ),
+    maDcaCard(
+      ctx,
+      "我的策略·60均线定投",
+      "MA60 · 跌破日定投100元 / 涨回停止",
+      60,
+    ),
+    gradientDcaCard(ctx),
+    regularDcaCard(ctx),
+    btcCard(ctx),
     crossCard(
       ctx,
       "均线交叉·MA20/MA60",

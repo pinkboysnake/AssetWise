@@ -1,5 +1,6 @@
 """认证与安全工具：密码哈希、JWT 令牌签发/校验、FastAPI 认证依赖"""
 import hashlib
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -9,7 +10,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
 
+logger = logging.getLogger(__name__)
 bearer_scheme = HTTPBearer(auto_error=False)
+_jwt_secret = settings.jwt_secret or secrets.token_hex(32)
+if not settings.jwt_secret:
+    logger.warning("未配置 JWT_SECRET，已使用临时随机密钥，重启后需重新登录")
 
 
 def hash_password(password: str) -> str:
@@ -39,12 +44,12 @@ def create_access_token(username: str) -> str:
         "iat": now,
         "exp": now + timedelta(minutes=settings.jwt_expire_minutes),
     }
-    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+    return jwt.encode(payload, _jwt_secret, algorithm=settings.jwt_algorithm)
 
 
 def decode_token(token: str) -> str:
     """校验令牌并返回用户名，失败抛出 jwt 异常"""
-    payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    payload = jwt.decode(token, _jwt_secret, algorithms=[settings.jwt_algorithm])
     return payload["sub"]
 
 

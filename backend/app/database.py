@@ -10,6 +10,7 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    inspect,
     text,
 )
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -56,6 +57,8 @@ class Holding(Base):
     symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
     quantity: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
     addition: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
+    # 自定义资产的计价币种（USD/CNY）；内置资产为空
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=text("CURRENT_TIMESTAMP")
     )
@@ -99,6 +102,15 @@ class Bill(Base):
     )
 
 
+class BillDay(Base):
+    """每日收支（来自 Excel【每日明细】导入）"""
+    __tablename__ = "bill_days"
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    expense: Mapped[float] = mapped_column(PRICE_DECIMAL)
+    income: Mapped[float] = mapped_column(PRICE_DECIMAL)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -118,6 +130,27 @@ class User(Base):
 def _make_engine(url: str):
     pool_options = {} if url.startswith("sqlite") else {"pool_size": 5, "max_overflow": 10}
     return create_async_engine(url, pool_pre_ping=True, **pool_options)
+
+
+def _add_missing_columns(sync_conn):
+    """create_all 不会修改已有表：为已有表补上模型中新增的可空列"""
+    inspector = inspect(sync_conn)
+    quote = sync_conn.dialect.identifier_preparer.quote
+    for table in Base.metadata.sorted_tables:
+        if not inspector.has_table(table.name):
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in existing:
+                continue
+            if not column.nullable:
+                logger.warning("表 %s 缺少非空列 %s，需手动迁移", table.name, column.name)
+                continue
+            column_type = column.type.compile(dialect=sync_conn.dialect)
+            sync_conn.execute(text(
+                f"ALTER TABLE {quote(table.name)} ADD COLUMN {quote(column.name)} {column_type}"
+            ))
+            logger.info("已为表 %s 新增列 %s", table.name, column.name)
 
 
 async def _init_mysql_fallback():
@@ -158,20 +191,47 @@ async def init_db():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_add_missing_columns)
             await conn.execute(text("SELECT 1"))
         logger.info("数据库已连接: %s", url.split("@")[-1] if "@" in url else url)
         Session = async_sessionmaker(engine, expire_on_commit=False)
         await _init_mysql_fallback()
         return True
     except Exception as exc:
-        logger.warning("数据库 %s 连接失败(%s)，回退到 SQLite", url, exc)
+        logger.warning("数据库 %s 连接失败(%s)，回退到 SQLite", url.split("@")[-1], exc)
         await engine.dispose()
         engine = create_async_engine("sqlite+aiosqlite:///./AssetWise.db")
         dialect = engine.dialect.name
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_add_missing_columns)
         Session = async_sessionmaker(engine, expire_on_commit=False)
         return False
+
+
+async def backup_to_sqlite(path: str = "AssetWise.db") -> dict[str, int]:
+    """主库为 MySQL 时，把全部表复制到 SQLite 备份文件，返回各表行数"""
+    if dialect != "mysql":
+        return {}
+    tables = {}
+    async with engine.connect() as source:
+        for table in Base.metadata.sorted_tables:
+            result = await source.execute(table.select())
+            tables[table] = [dict(row._mapping) for row in result.all()]
+    target = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        async with target.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_add_missing_columns)
+            for table, rows in tables.items():
+                await conn.execute(table.delete())
+                for offset in range(0, len(rows), 5000):
+                    await conn.execute(table.insert(), rows[offset:offset + 5000])
+    finally:
+        await target.dispose()
+    counts = {table.name: len(rows) for table, rows in tables.items()}
+    logger.info("MySQL 已备份到 %s: %s", path, counts)
+    return counts
 
 
 async def close_db():
@@ -257,39 +317,43 @@ async def upsert_rows(symbol: str, rows: list[dict]):
 
 
 async def load_holdings():
-    """读取持仓数据（SQLite 优先，无数据回退 MySQL），返回 (数量字典, 加仓金额字典)"""
+    """读取持仓数据（SQLite 优先，无数据回退 MySQL），返回 (数量, 加仓金额, 自定义资产币种)"""
     async def query(factory):
         async with factory() as session:
             result = await session.execute(
-                text("SELECT symbol, quantity, addition FROM holdings ORDER BY symbol")
+                text("SELECT symbol, quantity, addition, currency FROM holdings ORDER BY symbol")
             )
             quantities = {}
             additions = {}
+            currencies = {}
             for row in result.mappings().all():
                 if row["quantity"] is not None:
                     quantities[row["symbol"]] = float(row["quantity"])
                 if row["addition"] is not None:
                     additions[row["symbol"]] = float(row["addition"])
-            return quantities, additions
+                if row["currency"]:
+                    currencies[row["symbol"]] = row["currency"]
+            return quantities, additions, currencies
 
     return await _with_fallback(query)
 
 
-async def save_holdings(quantities: dict, additions: dict):
+async def save_holdings(quantities: dict, additions: dict, currencies: dict):
     """覆盖式保存持仓数据"""
-    symbols = sorted(set(quantities) | set(additions))
+    symbols = sorted(set(quantities) | set(additions) | set(currencies))
     async with Session() as session:
         await session.execute(text("DELETE FROM holdings"))
         for symbol in symbols:
             await session.execute(
                 text(
-                    "INSERT INTO holdings (symbol, quantity, addition) "
-                    "VALUES (:symbol, :quantity, :addition)"
+                    "INSERT INTO holdings (symbol, quantity, addition, currency) "
+                    "VALUES (:symbol, :quantity, :addition, :currency)"
                 ),
                 {
                     "symbol": symbol,
                     "quantity": quantities.get(symbol),
                     "addition": additions.get(symbol),
+                    "currency": currencies.get(symbol),
                 },
             )
         await session.commit()
@@ -402,6 +466,36 @@ async def load_bills() -> list[dict]:
     return await _with_fallback(query)
 
 
+async def save_bill_days(days: list[dict]):
+    """按日期覆盖保存每日收支 [{day, expense, income}]"""
+    if not days:
+        return
+    async with Session() as session:
+        for item in days:
+            await session.execute(text("DELETE FROM bill_days WHERE day = :day"), {"day": item["day"]})
+            await session.execute(
+                text("INSERT INTO bill_days (day, expense, income) VALUES (:day, :expense, :income)"),
+                item,
+            )
+        await session.commit()
+
+
+async def load_bill_days() -> list[dict]:
+    """读取全部每日收支，按日期升序"""
+
+    async def query(factory):
+        async with factory() as session:
+            result = await session.execute(
+                text("SELECT day, expense, income FROM bill_days ORDER BY day")
+            )
+            return [
+                {"day": row["day"], "expense": float(row["expense"]), "income": float(row["income"])}
+                for row in result.mappings().all()
+            ]
+
+    return await _with_fallback(query)
+
+
 async def delete_bill(month: str) -> int:
     async with Session() as session:
         result = await session.execute(
@@ -439,24 +533,30 @@ async def create_user(username: str, password_hash: str) -> None:
         await session.commit()
 
 
+async def set_user_password(username: str, password_hash: str) -> bool:
+    """更新密码，用户不存在则创建；返回是否为新建"""
+    if not await load_user(username):
+        await create_user(username, password_hash)
+        return True
+    async with Session() as session:
+        await session.execute(
+            text("UPDATE users SET password_hash = :password_hash WHERE username = :username"),
+            {"username": username, "password_hash": password_hash},
+        )
+        await session.commit()
+    return False
+
+
 async def ensure_default_user():
-    """首次启动时若用户表为空，创建默认账号 admin / admin123"""
+    """用户表为空时，用 ADMIN_PASSWORD 创建 admin；未配置则提示用 set_password.py 创建"""
     from app.security import hash_password
 
     async with Session() as session:
         count = (await session.execute(text("SELECT COUNT(*) FROM users"))).scalar()
-        if count:
-            return
-        await session.execute(
-            text(
-                "INSERT INTO users (username, password_hash, created_at) "
-                "VALUES (:username, :password_hash, :created_at)"
-            ),
-            {
-                "username": "admin",
-                "password_hash": hash_password("admin123"),
-                "created_at": _now(),
-            },
-        )
-        await session.commit()
-        logger.info("用户表为空，已创建默认账号 admin / admin123")
+    if count:
+        return
+    if not settings.admin_password:
+        logger.warning("尚无账号：请运行 python set_password.py <用户名> 创建，或在 .env 设置 ADMIN_PASSWORD")
+        return
+    await create_user("admin", hash_password(settings.admin_password))
+    logger.info("用户表为空，已用 ADMIN_PASSWORD 创建账号 admin")

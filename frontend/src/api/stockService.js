@@ -160,6 +160,8 @@ export async function fetchStrategies(symbol, period) {
 // 读取已保存的月度账单
 export const fetchBills = () => request("/api/bills");
 
+export const fetchBillDays = () => request("/api/bills/daily");
+
 export const fetchTreasury = () => request("/api/treasury", { timeout: 40000 });
 
 // 上传账单截图，服务端 OCR 解析后入库（首次加载模型较慢）

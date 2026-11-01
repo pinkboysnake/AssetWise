@@ -56,6 +56,7 @@ class StocksResponse(BaseModel):
 class HoldingsPayload(BaseModel):
     quantities: dict[str, Any] = {}
     additions: dict[str, Any] = {}
+    currencies: dict[str, str] = {}
 
 
 class StrategyItem(BaseModel):

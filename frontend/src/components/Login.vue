@@ -2,7 +2,6 @@
 import { onMounted, ref } from "vue";
 import {
   Activity,
-  KeyRound,
   LogIn,
   Lock,
   ShieldCheck,
@@ -10,6 +9,7 @@ import {
   UserPlus,
 } from "lucide-vue-next";
 import {
+  fetchAuthOptions,
   fetchCaptcha,
   login,
   register,
@@ -28,6 +28,7 @@ const captchaId = ref("");
 const captchaLoading = ref(false);
 const loading = ref(false);
 const error = ref("");
+const allowRegister = ref(false);
 
 async function refreshCaptcha() {
   captchaLoading.value = true;
@@ -94,7 +95,14 @@ async function submit() {
   }
 }
 
-onMounted(refreshCaptcha);
+onMounted(() => {
+  refreshCaptcha();
+  fetchAuthOptions()
+    .then((result) => {
+      allowRegister.value = Boolean(result.data?.register);
+    })
+    .catch(() => {});
+});
 </script>
 
 <template>
@@ -108,7 +116,7 @@ onMounted(refreshCaptcha);
         </div>
       </div>
 
-      <div class="login-tabs" role="tablist">
+      <div v-if="allowRegister" class="login-tabs" role="tablist">
         <button
           :class="{ active: mode === 'login' }"
           role="tab"
@@ -144,7 +152,11 @@ onMounted(refreshCaptcha);
             <input
               v-model="username"
               type="text"
-              :placeholder="mode === 'register' ? '3-32 位字母、数字或下划线' : '请输入用户名'"
+              :placeholder="
+                mode === 'register'
+                  ? '3-32 位字母、数字或下划线'
+                  : '请输入用户名'
+              "
               autocomplete="username"
               @keyup.enter="submit"
             />
@@ -202,23 +214,25 @@ onMounted(refreshCaptcha);
               @click="refreshCaptcha"
             >
               <img v-if="captchaImage" :src="captchaImage" alt="验证码" />
-              <span v-else>{{ captchaLoading ? "加载中…" : "获取失败，点击重试" }}</span>
+              <span v-else>{{
+                captchaLoading ? "加载中…" : "获取失败，点击重试"
+              }}</span>
             </button>
           </div>
         </label>
 
         <p v-if="error" class="login-error" role="alert">{{ error }}</p>
 
-        <button class="login-submit" type="submit" :disabled="loading || captchaLoading">
+        <button
+          class="login-submit"
+          type="submit"
+          :disabled="loading || captchaLoading"
+        >
           <LogIn v-if="mode === 'login'" :size="16" />
           <UserPlus v-else :size="16" />
           {{ loading ? "提交中…" : mode === "login" ? "登 录" : "注 册" }}
         </button>
       </form>
-
-      <p class="login-hint">
-        <KeyRound :size="12" /> 默认账号：admin / admin123
-      </p>
     </div>
   </div>
 </template>
@@ -233,8 +247,7 @@ onMounted(refreshCaptcha);
   padding: 24px;
   background:
     radial-gradient(720px 420px at 18% 12%, #598aff14, transparent 62%),
-    radial-gradient(640px 420px at 86% 88%, #26a69a10, transparent 60%),
-    #13161b;
+    radial-gradient(640px 420px at 86% 88%, #26a69a10, transparent 60%), #13161b;
   font-family: "IBM Plex Sans", "Noto Sans SC", sans-serif;
 }
 .login-card {
@@ -419,14 +432,5 @@ onMounted(refreshCaptcha);
 .login-submit:disabled {
   opacity: 0.55;
   cursor: default;
-}
-.login-hint {
-  margin: 20px 0 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  color: #59606e;
-  font-size: 11px;
 }
 </style>

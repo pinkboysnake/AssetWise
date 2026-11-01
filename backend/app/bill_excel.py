@@ -93,7 +93,7 @@ def _build_charts(wb, summary_ws):
     wc.add_chart(pie, "A15")
 
 
-def _build_daily(wb):
+def _build_daily(wb, days):
     wd = wb.create_sheet(DAILY)
     _header(wd, ["日期", "支出", "收入", "月份", "7日均支出", "", "月份", "当月支出", "当月收入"],
             [13, 12, 12, 10, 12, 3, 11, 12, 12])
@@ -127,10 +127,15 @@ def _build_daily(wb):
         s.smooth = False
     line.height, line.width = 9, 24
     wd.add_chart(line, "K2")
+    for offset, item in enumerate(sorted(days, key=lambda d: d["day"])[:DAILY_ROWS]):
+        r = offset + 2
+        wd.cell(row=r, column=1, value=date.fromisoformat(item["day"]))
+        wd.cell(row=r, column=2, value=item["expense"])
+        wd.cell(row=r, column=3, value=item["income"])
 
 
-def build_workbook(bills: list[dict]) -> bytes:
-    """bills: [{month, data, source_name}]，按月份升序写入"""
+def build_workbook(bills: list[dict], days: list[dict] = ()) -> bytes:
+    """bills: [{month, data, source_name}]，days: [{day, expense, income}]，按时间升序写入"""
     wb = Workbook()
 
     ws = wb.active
@@ -226,7 +231,7 @@ def build_workbook(bills: list[dict]) -> bytes:
     wc.add_chart(chart, f"A{total_row + 3}")
 
     _build_charts(wb, ws)
-    _build_daily(wb)
+    _build_daily(wb, days)
 
     wh = wb.create_sheet(HELP)
     wh.column_dimensions["A"].width = 110
@@ -242,7 +247,7 @@ def build_workbook(bills: list[dict]) -> bytes:
         ("7. 表格已预置 60 个月、500 条类别明细的公式，超出后向下复制最后一行即可。", False),
         ("8. 在网页【账单分析】点“导入 Excel”可把本文件导入数据库，同月份会被覆盖；只读取浅黄色单元格。", False),
         ("9. 【图表分析】含每月支出/收入折线图和某月类别饼图（在 B1 填月份，默认取最近一个月）。", False),
-        ("10. 【每日明细】逐日填写日期、支出、收入，自动生成每日折线图（含 7 日均线）和按月合计；该表暂不参与导入。", False),
+        ("10. 【每日明细】逐日填写日期、支出、收入，自动生成每日折线图（含 7 日均线）和按月合计；导入时同一日期会被覆盖，网页显示每日走势。", False),
     ]
     for i, (text, bold) in enumerate(lines, 1):
         cell = wh.cell(row=i, column=1, value=text)
@@ -305,8 +310,43 @@ def _month(value) -> str | None:
     return text if MONTH_RE.match(text) else None
 
 
-def parse_workbook(content: bytes) -> tuple[list[dict], list[str]]:
-    """读取【月度汇总】与【类别明细】的手填列，返回 ([{month, data}], warnings)"""
+def _day(value) -> str | None:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if value is None:
+        return None
+    match = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$", str(value).strip())
+    if not match:
+        return None
+    try:
+        return date(*(int(part) for part in match.groups())).isoformat()
+    except ValueError:
+        return None
+
+
+def _parse_days(ws, warnings: list[str]) -> list[dict]:
+    days: dict[str, dict] = {}
+    for row_no, row in enumerate(ws.iter_rows(min_row=2, max_col=3, values_only=True), 2):
+        raw_day, expense, income = row
+        if raw_day is None and expense is None and income is None:
+            continue
+        day = _day(raw_day)
+        expense_value, income_value = _number(expense), _number(income)
+        if not day or (expense_value is None and income_value is None):
+            warnings.append(f"{DAILY} 第 {row_no} 行日期或金额无效，已跳过")
+            continue
+        days[day] = {
+            "day": day,
+            "expense": round(expense_value or 0.0, 2),
+            "income": round(income_value or 0.0, 2),
+        }
+    return [days[key] for key in sorted(days)]
+
+
+def parse_workbook(content: bytes) -> tuple[list[dict], list[dict], list[str]]:
+    """读取【月度汇总】【类别明细】【每日明细】的手填列，返回 (月度账单, 每日收支, warnings)"""
     try:
         wb = load_workbook(io.BytesIO(content), data_only=True)
     except Exception as exc:
@@ -362,6 +402,7 @@ def parse_workbook(content: bytes) -> tuple[list[dict], list[str]]:
         if total > data["expense"] + 0.01:
             warnings.append(f"{month} 类别金额合计 {total:.2f} 超过总支出，请核对")
         bills = [b for b in bills if b["month"] != month] + [{"month": month, "data": data}]
-    if not bills:
-        raise BillImportError("没有可导入的账单行（需要月份和总支出）")
-    return bills, warnings
+    days = _parse_days(wb[DAILY], warnings) if DAILY in wb.sheetnames else []
+    if not bills and not days:
+        raise BillImportError("没有可导入的数据（月度汇总需要月份和总支出，每日明细需要日期和金额）")
+    return bills, days, warnings

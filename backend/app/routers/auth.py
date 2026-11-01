@@ -67,11 +67,23 @@ async def login(payload: LoginPayload):
     }
 
 
+@router.get("/options")
+async def auth_options():
+    """前端据此决定是否显示注册入口"""
+    return {
+        "status": "success",
+        "data": {"register": settings.allow_register},
+        "timestamp": datetime.now().isoformat(),
+    }
+
+
 @router.post("/register")
 async def register(payload: RegisterPayload):
     """
     注册：校验验证码、用户名格式与密码强度，创建用户并直接签发 JWT
     """
+    if not settings.allow_register:
+        raise HTTPException(status_code=403, detail="注册已关闭")
     key = _captcha_key(payload.captcha_id)
     stored = await cache.get(key)
     if not stored or stored.lower() != payload.captcha_code.strip().lower():

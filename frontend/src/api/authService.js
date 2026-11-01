@@ -72,6 +72,11 @@ export async function fetchCaptcha() {
   return request("/api/auth/captcha");
 }
 
+// 是否开放注册
+export async function fetchAuthOptions() {
+  return request("/api/auth/options");
+}
+
 // 登录：校验验证码与用户名密码，返回 JWT
 export async function login(username, password, captchaId, captchaCode) {
   return request("/api/auth/login", {

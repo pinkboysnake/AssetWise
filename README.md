@@ -17,30 +17,36 @@
   - 我的策略 · 均线梯度定投（每日 100 元 ± 25× 低于/高于 MA20·60·120）
   - MA20 / MA60 / MA120 跌破日定投、涨回停止
   - BTC · 156 周均线倍数定投（倍数 ≤1 日投 100 元，进入顶部区停止）
-  - 统计定投收益、投入金额、定投天数等指标
+  - 趋势 / 动量 / 突破 / 均值回归 / 网格 / 轮动 / 配对 / 价值平均等策略，可按类型筛选，按年化收益排序
+  - 回测口径：每笔成交 0.1% 手续费；闲置现金按 13 周美债收益率（^IRX）计息；非美元资产按汇率折算美元；年化收益按资金流 XIRR 计算（不足 90 天不年化），夏普比率扣除无风险利率
   - 策略页可切换 1年 / 3年 / 5年 / 10年 回测区间，策略结果可保存到数据库（策略表）
+  - 历史回测存在过拟合风险，结果仅供参考
 - **持仓分析**
   - 输入各资产持仓数量或金额，按最新价与 USD/CNY 换算为人民币
+  - 可添加任意 Yahoo 代码作为自定义资产（USD / CNY 计价），数量为 0 时可删除
+  - 行情获取失败时使用本地缓存价格并提示数据时间
   - 持仓金额饼图、最大持仓、加仓金额管理（数据自动保存到服务器，换设备可见）
 - **账单分析**
   - 上传 ICOST 月度账单截图，本地 OCR（rapidocr，免费、离线）自动识别收支与类别明细并存入数据库
-  - 支出构成环形图、类别明细、花费分析（含环比）
-  - Excel 导入 / 导出：工作簿含月度汇总、类别明细、类别对比、图表分析（每月折线图、类别饼图）、每日明细（每日折线图）
+  - 支出构成环形图、类别明细、花费分析（含环比）、每月收支趋势图、当月每日收支图
+  - Excel 导入 / 导出：工作簿含月度汇总、类别明细、类别对比、图表分析（每月折线图、类别饼图）、每日明细（每日折线图）；在「每日明细」表填写的每日收支导入后同样入库
 - **美债收益率**
   - 数据来自美国财政部 CMT 收益率（FRED 公开数据）：1个月 / 3个月 / 6个月 / 1年 / 2年 / 10年
   - 收益率曲线（最新 / 1个月前 / 1年前）、历史走势、期限利差（10Y-2Y、10Y-3M，倒挂标识）
 - **其它**
-  - 自选列表（localStorage 持久化）、标的搜索，左侧栏可拖拽调宽、向右拖到底完全折叠，详情面板高度可拖拽
+  - 自选列表（localStorage 持久化）、标的搜索（可添加任意 Yahoo 代码到自选），左侧栏可拖拽调宽、向右拖到底完全折叠，详情面板高度可拖拽
   - 深色 / 浅色主题、实时时钟
   - 覆盖 NAS100 成份股、BTC / ETH / SOL / DOGE / PEPE / RWUSD 等加密货币、标普500、美债收益率指数（^IRX / ^FVX / ^TNX / ^TYX）、富时100（UK100）、日经225、KOSPI
 
 ### API 服务（后端）
 
 - FastAPI 异步 RESTful 接口，GZip 压缩响应，JWT + 验证码登录（除登录注册外的接口均需登录）
+- **安全默认值**：默认只监听 127.0.0.1；注册默认关闭；JWT 密钥与管理员密码不再写死在代码里
 - **多级缓存**：Redis（默认），连接失败自动回退进程内内存缓存
-- **数据持久化**：SQLAlchemy Async，SQLite（`AssetWise.db`，默认优先）/ MySQL（无数据时回退），行情按日 upsert；持仓、策略、账单均入库
+- **数据持久化**：SQLAlchemy Async，主库由 `DATABASE_URL` 决定（MySQL / SQLite，连接失败自动回退 SQLite）；行情按日 upsert；持仓、策略、账单（含每日明细）均入库
+- **自动备份**：主库为 MySQL 时每天 3:30 全量备份到 `backend/AssetWise.db`（手动：`python backup_db.py`）
 - **上游降级**：Yahoo Finance 不可用时自动回退数据库存量数据
-- **数据校验**：OHLCV 合法性、有限数值、标的符号一致性校验
+- **数据校验**：OHLCV 合法性、有限数值、标的符号格式与一致性校验；少量异常 K 线跳过或在 1% 误差内修正，异常过多则拒绝整批数据
 - **定时任务**：APScheduler 每天美东 9:30（纳斯达克开盘）自动抓取全量数据
 - CORS 跨域支持，Swagger / ReDoc 交互式文档
 
@@ -51,6 +57,9 @@ AssetWise/
 ├── backend/                    # FastAPI 后端
 │   ├── main.py                 # 应用入口（CORS、GZip、APScheduler 调度）
 │   ├── test_tasks.py           # 行情抓取单元测试
+│   ├── test_bill_excel.py      # 账单 Excel 导入导出单元测试
+│   ├── set_password.py         # 创建账号 / 修改密码
+│   ├── backup_db.py            # 手动把 MySQL 备份到 AssetWise.db
 │   ├── requirements.txt
 │   ├── Dockerfile
 │   ├── .env.example
@@ -75,15 +84,21 @@ AssetWise/
 │   ├── src/
 │   │   ├── App.vue
 │   │   ├── api/stockService.js # API 服务层（统一请求封装、超时处理）
+│   │   ├── strategies.js       # 策略回测引擎（手续费、现金利息、XIRR、夏普）
+│   │   ├── referenceStore.js   # 回测参考序列（美债、汇率等）缓存
+│   │   ├── format.js / symbols.js  # 数字格式化 / 标的名称与代码校验
 │   │   └── components/
-│   │       ├── MarketWorkspace.vue  # 行情工作台主界面（图表/策略/持仓/数据视图）
-│   │       ├── BillAnalysis.vue     # 账单分析（OCR 上传、Excel 导入导出）
+│   │       ├── MarketWorkspace.vue  # 行情工作台主界面（图表/自选/数据视图）
+│   │       ├── StrategyView.vue     # 策略回测页
+│   │       ├── HoldingsView.vue     # 持仓分析页
+│   │       ├── BillAnalysis.vue     # 账单分析（OCR 上传、Excel 导入导出、趋势图）
 │   │       ├── TreasuryYields.vue   # 美债收益率（曲线、走势、利差）
 │   │       ├── CandleChart.vue      # K线图表（K线、均线、MACD、量、标记）
 │   │       ├── HoldingsPie.vue      # 持仓饼图
 │   │       ├── ClockLabel.vue       # 实时时钟
 │   │       └── Dashboard.vue        # 简易仪表盘组件
 │   ├── package.json
+│   ├── tests/                  # 策略引擎单元测试（node --test）
 │   └── Dockerfile
 ├── data/                       # 数据目录
 ├── docker-compose.yml          # MySQL + Redis + 前后端一键编排
@@ -164,13 +179,14 @@ docker-compose up -d
 | GET    | `/api/strategies`                                | 获取已保存的交易策略                 |
 | PUT    | `/api/strategies`                                | 保存交易策略                         |
 | GET    | `/api/bills`                                     | 月度账单列表                         |
+| GET    | `/api/bills/daily`                               | 每日收支明细                         |
 | POST   | `/api/bills/upload`                              | 上传账单截图，OCR 解析并保存         |
 | POST   | `/api/bills/import`                              | 导入 Excel 账单                      |
 | GET    | `/api/bills/export`                              | 导出 Excel（含图表）                 |
 | DELETE | `/api/bills/{month}`                             | 删除某月账单                         |
 | GET    | `/api/treasury`                                  | 美债收益率日度历史（FRED）           |
-| GET    | `/api/auth/captcha` / `/me`                      | 验证码 / 当前用户                    |
-| POST   | `/api/auth/login` / `/register`                  | 登录 / 注册                          |
+| GET    | `/api/auth/captcha` / `/me` / `/options`         | 验证码 / 当前用户 / 是否开放注册     |
+| POST   | `/api/auth/login` / `/register`                  | 登录 / 注册（默认关闭）              |
 
 **period 支持**：`1d` `5d` `1mo` `3mo` `6mo` `1y` `2y` `3y` `5y` `10y` `ytd` `max`
 
@@ -185,11 +201,16 @@ DATABASE_URL="sqlite+aiosqlite:///./AssetWise.db"   # MySQL: mysql+aiomysql://us
 REDIS_URL="redis://localhost:6379/0"
 REDIS_TTL_SHORT=300     # 短周期缓存秒数（1d/5d/1mo）
 REDIS_TTL_LONG=21600    # 长周期缓存秒数（3mo+）
-API_HOST="0.0.0.0"
+API_HOST="127.0.0.1"   # 默认只允许本机访问
 API_PORT=8000
 FRONTEND_URL="http://localhost:5173"
 NAS100_SYMBOL="^NDX"
+JWT_SECRET=""         # 务必填随机字符串，留空则每次重启需重新登录
+ALLOW_REGISTER=false   # 默认关闭注册
+# ADMIN_PASSWORD=""   # 用户表为空时用它创建 admin；留空则不自动建号
 ```
+
+账号管理：`cd backend && python set_password.py <用户名>` 创建账号或修改密码（所有账号共享同一份持仓/策略/账单数据）。
 
 ### 前端 `frontend/.env`
 
@@ -199,16 +220,19 @@ VITE_API_URL=http://localhost:8000
 
 ## ⏰ 定时任务与缓存策略
 
-- **定时任务**：每天美东时间 9:30 AM 自动抓取指数 + 全部成份股最新数据
+- **定时任务**：每天美东时间 9:30 AM 自动抓取指数 + 全部成份股最新数据；每天本地 3:30 备份 MySQL 到 SQLite
 - **缓存 TTL**：盘中（美东 9:30–16:00）及加密货币 5 秒；非盘中短周期 300 秒、长周期 6 小时
-- **前端刷新**：每 10 秒刷新一次（加密货币全天刷新，页面在后台时暂停），自选行情每批最多 20 个标的一次请求
+- **前端刷新**：每 10 秒刷新一次（加密货币全天刷新，页面在后台时暂停），自选行情每批最多 50 个标的一次请求
 - **降级链路**：Redis 缓存 → 数据库存量数据 → Yahoo Finance 实时抓取（失败自动回退 DB）
 
 ## 🧪 测试
 
 ```bash
 cd backend
-python -m unittest test_tasks
+python -m unittest test_tasks test_bill_excel
+
+cd frontend
+npm test
 ```
 
 ## 🛠️ 技术栈

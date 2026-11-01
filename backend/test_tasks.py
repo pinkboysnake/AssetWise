@@ -1,12 +1,13 @@
 import unittest
-from contextlib import contextmanager
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from app.tasks import _history, get_latest_nas100_data
+from app import tasks
+from app.tasks import _history, _valid_symbol, get_latest_nas100_data
 
 
 def yahoo_payload():
@@ -38,8 +39,42 @@ def yahoo_payload():
     }
 
 
-@contextmanager
-def yahoo_response(payload, status=200):
+def daily_payload(days, symbol="^NDX", base=100.0):
+    start = datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
+    timestamps = [int((start + timedelta(days=i)).timestamp()) for i in range(days)]
+    closes = [base + i * 0.01 for i in range(days)]
+    return {
+        "chart": {
+            "error": None,
+            "result": [{
+                "meta": {
+                    "symbol": symbol,
+                    "exchangeTimezoneName": "America/New_York",
+                    "regularMarketTime": timestamps[-1],
+                },
+                "timestamp": timestamps,
+                "indicators": {"quote": [{
+                    "open": closes[:],
+                    "high": [value + 0.5 for value in closes],
+                    "low": [value - 0.5 for value in closes],
+                    "close": closes[:],
+                    "volume": [1000] * days,
+                }]},
+            }],
+        },
+    }
+
+
+class NullCache:
+    async def get(self, key):
+        return None
+
+    async def set(self, key, value, ttl):
+        return None
+
+
+@asynccontextmanager
+async def yahoo_response(payload, status=200):
     requests = []
 
     def respond(request):
@@ -47,13 +82,22 @@ def yahoo_response(payload, status=200):
         return httpx.Response(status, json=payload)
 
     client_factory = partial(httpx.AsyncClient, transport=httpx.MockTransport(respond))
-    with patch("app.tasks.httpx.AsyncClient", client_factory):
-        yield requests
+    # 隔离 Redis 与数据库：缓存恒未命中、数据库为空
+    with patch("app.tasks.httpx.AsyncClient", client_factory), \
+            patch("app.tasks.cache", NullCache()), \
+            patch("app.tasks.load_rows", AsyncMock(return_value=[])), \
+            patch("app.tasks.load_latest", AsyncMock(return_value=[])), \
+            patch("app.tasks.upsert_rows", AsyncMock()):
+        tasks.init_http()
+        try:
+            yield requests
+        finally:
+            await tasks.close_http()
 
 
 class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_parses_yahoo_ohlcv_and_market_dates(self):
-        with yahoo_response(yahoo_payload()) as requests:
+        async with yahoo_response(yahoo_payload()) as requests:
             rows, metadata = await _history("^NDX", "max")
 
         self.assertEqual([row["date"] for row in rows], ["2024-06-03", "2024-06-04"])
@@ -74,7 +118,7 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0].url.params["interval"], "1d")
 
     async def test_latest_reports_yahoo_source_and_market_timestamp(self):
-        with yahoo_response(yahoo_payload()):
+        async with yahoo_response(yahoo_payload()):
             latest = await get_latest_nas100_data()
 
         self.assertEqual(latest["source"], "Yahoo Finance")
@@ -84,7 +128,7 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(latest["market_time"], "2024-06-04T13:30:00+00:00")
 
     async def test_rate_limit_is_explicit_without_provider_fallback(self):
-        with yahoo_response({}, status=429) as requests:
+        async with yahoo_response({}, status=429) as requests:
             with self.assertRaisesRegex(RuntimeError, "Yahoo Finance.*429"):
                 await _history("^NDX", "10y")
         self.assertEqual(len(requests), 1)
@@ -100,17 +144,45 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
 
         for payload in (empty, wrong_symbol, invalid_prices, missing_prices):
             with self.subTest(payload=payload):
-                with yahoo_response(payload):
+                async with yahoo_response(payload):
                     with self.assertRaisesRegex(RuntimeError, "Yahoo Finance"):
                         await _history("^NDX", "max")
 
     async def test_unsupported_inputs_do_not_request_market_data(self):
-        with yahoo_response(yahoo_payload()) as requests:
+        async with yahoo_response(yahoo_payload()) as requests:
             with self.assertRaises(ValueError):
                 await _history("../invalid", "1y")
             with self.assertRaises(ValueError):
                 await _history("^NDX", "4h")
         self.assertEqual(requests, [])
+
+    async def test_a_few_bad_bars_are_skipped(self):
+        payload = daily_payload(100)
+        payload["chart"]["result"][0]["indicators"]["quote"][0]["low"][10] = 999
+        async with yahoo_response(payload):
+            rows, _ = await _history("^NDX", "max")
+        self.assertEqual(len(rows), 99)
+
+    async def test_close_slightly_outside_range_is_repaired(self):
+        payload = daily_payload(10, symbol="JPY=X", base=150.0)
+        quote = payload["chart"]["result"][0]["indicators"]["quote"][0]
+        quote["close"][3] = quote["low"][3] - 0.02
+        async with yahoo_response(payload):
+            rows, _ = await _history("JPY=X", "max")
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(rows[3]["low"], rows[3]["close"])
+
+    async def test_yield_indices_may_be_negative(self):
+        async with yahoo_response(daily_payload(30, symbol="^IRX", base=-0.1)):
+            rows, _ = await _history("^IRX", "max")
+        self.assertEqual(len(rows), 30)
+        self.assertLess(rows[0]["close"], 0)
+
+    def test_symbol_validation(self):
+        for symbol in ("^NDX", "^HSI", "AAPL", "600519.SS", "BTC-USD", "GBPUSD=X", "PEPE24478-USD"):
+            self.assertTrue(_valid_symbol(symbol), symbol)
+        for symbol in ("../INVALID", "^", "", "A" * 17, "AAPL MSFT", "^^NDX"):
+            self.assertFalse(_valid_symbol(symbol), symbol)
 
 
 if __name__ == "__main__":

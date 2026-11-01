@@ -20,7 +20,7 @@ async def lifespan(app: FastAPI):
     logger.info("应用启动，初始化任务调度器...")
 
     from app.cache import cache
-    from app.database import init_db, close_db, ensure_default_user
+    from app.database import backup_to_sqlite, init_db, close_db, ensure_default_user
     from app.tasks import init_http, close_http
 
     await init_db()
@@ -42,6 +42,9 @@ async def lifespan(app: FastAPI):
         timezone='US/Eastern'
     )
     logger.info("纳斯达克100数据获取任务已添加")
+
+    # 每天凌晨把 MySQL 全量备份到 backend/AssetWise.db（主库为 SQLite 时跳过）
+    scheduler.add_job(backup_to_sqlite, "cron", hour=3, minute=30)
 
     yield
 
@@ -108,9 +111,11 @@ app.include_router(treasury.router, dependencies=[Depends(get_current_user)])
 
 if __name__ == "__main__":
     import uvicorn
+    from app.config import settings
+
     uvicorn.run(
         "main:app",
-        host="0.0.0.0",
-        port=8000,
+        host=settings.api_host,
+        port=settings.api_port,
         reload=True
     )
