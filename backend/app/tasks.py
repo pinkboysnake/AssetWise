@@ -17,8 +17,9 @@ SOURCE = "Yahoo Finance"
 KLINE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 SPARK_BATCH = 20  # Yahoo spark 单次最多 20 个标的
-LIVE_TTL = 5
-SYMBOL_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.-]{0,14}(?:=X)?")
+LIVE_TTL = 2
+# =X 外汇，=F 期货（如 CL=F WTI 原油）
+SYMBOL_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.-]{0,14}(?:=[XF])?")
 MAX_SYMBOL_LENGTH = 16  # 数据库 symbol 列长度
 MAX_BAD_BAR_RATIO = 0.02
 BAR_REPAIR_TOLERANCE = 0.01
@@ -69,8 +70,8 @@ def _market_open() -> bool:
 
 
 def _is_live(symbol: str) -> bool:
-    """美股盘中、加密货币与外汇行情在持续变化"""
-    return _market_open() or "-USD" in symbol or symbol.endswith("=X")
+    """美股盘中、加密货币、外汇与期货行情在持续变化"""
+    return _market_open() or "-USD" in symbol or symbol.endswith(("=X", "=F"))
 
 
 def _valid_symbol(symbol: str) -> bool:

@@ -9,6 +9,9 @@ import {
 } from "vue";
 import { LineSeries, createChart } from "lightweight-charts";
 import { fetchTreasury } from "../api/stockService";
+import { DEFAULT_THEME, themePalette } from "../theme";
+
+const props = defineProps({ theme: { type: String, default: DEFAULT_THEME } });
 
 const periods = [
   { value: 1, label: "1年" },
@@ -16,14 +19,17 @@ const periods = [
   { value: 5, label: "5年" },
   { value: 10, label: "10年" },
 ];
-const COLORS = {
-  DGS1MO: "#26a69a",
-  DGS3MO: "#4fc3f7",
-  DGS6MO: "#7e8cf0",
-  DGS1: "#ffb74d",
-  DGS2: "#ef5350",
-  DGS10: "#b0bec5",
-};
+const COLORS = computed(() => {
+  const palette = themePalette(props.theme);
+  return {
+    DGS1MO: palette.green,
+    DGS3MO: palette["chart-blue"],
+    DGS6MO: palette["chart-violet"],
+    DGS1: palette["chart-gold"],
+    DGS2: palette.red,
+    DGS10: palette.muted,
+  };
+});
 
 const root = ref(null);
 const historyEl = ref(null);
@@ -89,13 +95,13 @@ const curves = computed(() => {
     {
       name: "1个月前",
       date: shiftDate(latestDate.value, 1),
-      color: "#ffb74d",
+      color: themePalette(props.theme)["chart-gold"],
       width: 1.6,
     },
     {
       name: "1年前",
       date: shiftDate(latestDate.value, 12),
-      color: "#7e8cf0",
+      color: themePalette(props.theme)["chart-violet"],
       width: 1.6,
     },
   ];
@@ -181,7 +187,7 @@ function themeColors() {
     style.getPropertyValue(name).trim() || fallback;
   return {
     text: get("--muted", "#9aa4b2"),
-    grid: get("--border", "#2a3140"),
+    grid: get("--chart-grid", "#2a3140"),
   };
 }
 function chartOptions(colors) {
@@ -208,7 +214,7 @@ function drawCharts() {
   historyLines = {};
   for (const tenor of tenors.value) {
     const line = historyChart.addSeries(LineSeries, {
-      color: COLORS[tenor.id],
+      color: COLORS.value[tenor.id],
       lineWidth: tenor.id === "DGS10" ? 1 : 2,
       lineStyle: tenor.id === "DGS10" ? 2 : 0,
       priceLineVisible: false,
@@ -235,8 +241,8 @@ function drawCharts() {
     line.setData(data.filter((row) => row.time >= from));
     return line;
   };
-  const twos = add(spread.value.s2, "#ef5350");
-  add(spread.value.s3m, "#4fc3f7");
+  const twos = add(spread.value.s2, COLORS.value.DGS2);
+  add(spread.value.s3m, COLORS.value.DGS3MO);
   twos.createPriceLine({
     price: 0,
     color: colors.text,
@@ -274,6 +280,10 @@ async function load() {
 }
 
 watch(years, () => nextTick(drawCharts));
+watch(
+  () => props.theme,
+  () => nextTick(drawCharts),
+);
 onMounted(load);
 onBeforeUnmount(() => {
   disposed = true;
@@ -423,8 +433,8 @@ onBeforeUnmount(() => {
           </h3>
           <div ref="spreadEl" class="ty-chart"></div>
           <ul class="ty-legend">
-            <li><i style="background: #ef5350"></i>10Y-2Y</li>
-            <li><i style="background: #4fc3f7"></i>10Y-3M</li>
+            <li><i :style="{ background: COLORS.DGS2 }"></i>10Y-2Y</li>
+            <li><i :style="{ background: COLORS.DGS3MO }"></i>10Y-3M</li>
           </ul>
         </div>
       </div>

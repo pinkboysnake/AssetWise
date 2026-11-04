@@ -1,15 +1,15 @@
 <script setup>
 import { computed, ref } from "vue";
+import { DEFAULT_THEME, themePalette } from "../theme";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
-  theme: { type: String, default: "dark" },
+  theme: { type: String, default: DEFAULT_THEME },
 });
 
-const dark = computed(() => props.theme === "dark");
-const textColor = computed(() => (dark.value ? "#d9dee7" : "#242832"));
-const mutedColor = computed(() => (dark.value ? "#7e8796" : "#79818d"));
+const textColor = computed(() => themePalette(props.theme).text);
+const mutedColor = computed(() => themePalette(props.theme).muted);
 
 const RADIUS = 74;
 const CIRC = 2 * Math.PI * RADIUS;
@@ -159,7 +159,7 @@ function hideTooltip() {
   white-space: nowrap;
   pointer-events: none;
   z-index: 5;
-  font-family: 'IBM Plex Sans', 'Noto Sans SC', sans-serif;
+  font-family: "IBM Plex Sans", "Noto Sans SC", sans-serif;
 }
 .pie-tooltip-name {
   display: flex;
@@ -175,7 +175,10 @@ function hideTooltip() {
   flex-shrink: 0;
 }
 .pie-tooltip strong {
-  font: 600 12px 'IBM Plex Mono', Consolas, monospace;
+  font:
+    600 12px "IBM Plex Mono",
+    Consolas,
+    monospace;
   color: var(--text, #d9dee7);
 }
 </style>

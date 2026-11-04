@@ -96,6 +96,22 @@ async def yahoo_response(payload, status=200):
 
 
 class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_history_uses_two_second_cache(self):
+        for period in ("5d", "10y"):
+            with self.subTest(period=period):
+                async with yahoo_response(yahoo_payload()):
+                    with patch("app.tasks._is_live", return_value=True), \
+                            patch.object(tasks.cache, "set", AsyncMock()) as cache_set:
+                        await _history("^NDX", period)
+                        self.assertEqual(cache_set.await_args.args[-1], 2)
+
+    async def test_closed_market_keeps_normal_cache(self):
+        async with yahoo_response(yahoo_payload()):
+            with patch("app.tasks._is_live", return_value=False), \
+                    patch.object(tasks.cache, "set", AsyncMock()) as cache_set:
+                await _history("^NDX", "5d")
+                self.assertEqual(cache_set.await_args.args[-1], tasks.settings.redis_ttl_short)
+
     async def test_history_parses_yahoo_ohlcv_and_market_dates(self):
         async with yahoo_response(yahoo_payload()) as requests:
             rows, metadata = await _history("^NDX", "max")
@@ -179,7 +195,7 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(rows[0]["close"], 0)
 
     def test_symbol_validation(self):
-        for symbol in ("^NDX", "^HSI", "AAPL", "600519.SS", "BTC-USD", "GBPUSD=X", "PEPE24478-USD"):
+        for symbol in ("^NDX", "^HSI", "AAPL", "600519.SS", "BTC-USD", "GBPUSD=X", "CL=F", "PEPE24478-USD"):
             self.assertTrue(_valid_symbol(symbol), symbol)
         for symbol in ("../INVALID", "^", "", "A" * 17, "AAPL MSFT", "^^NDX"):
             self.assertFalse(_valid_symbol(symbol), symbol)

@@ -26,6 +26,7 @@ export const SYMBOL_NAMES = {
   PEP: "百事",
   INTC: "英特尔",
   GLD: "黄金",
+  "CL=F": "WTI原油期货",
   "BTC-USD": "比特币",
   "ETH-USD": "以太坊",
   "SOL-USD": "Solana",
@@ -37,4 +38,4 @@ export const SYMBOL_NAMES = {
 
 // 与后端 tasks.SYMBOL_PATTERN 一致（数据库 symbol 列最长 16）
 export const isValidSymbol = (value) =>
-  value.length <= 16 && /^\^?[A-Z0-9][A-Z0-9.-]{0,14}(=X)?$/.test(value);
+  value.length <= 16 && /^\^?[A-Z0-9][A-Z0-9.-]{0,14}(=[XF])?$/.test(value);

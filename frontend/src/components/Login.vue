@@ -245,20 +245,18 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background:
-    radial-gradient(720px 420px at 18% 12%, #598aff14, transparent 62%),
-    radial-gradient(640px 420px at 86% 88%, #26a69a10, transparent 60%), #13161b;
+  background: var(--bg);
   font-family: "IBM Plex Sans", "Noto Sans SC", sans-serif;
 }
 .login-card {
   width: 100%;
   max-width: 388px;
   padding: 30px 34px 26px;
-  background: #181c23;
-  border: 1px solid #2a2e37;
-  border-radius: 10px;
-  box-shadow: 0 22px 60px #00000055;
-  color: #d9dee7;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 16px 40px #00000012;
+  color: var(--text);
 }
 .login-brand {
   display: flex;
@@ -271,29 +269,29 @@ onMounted(() => {
   display: grid;
   place-items: center;
   border-radius: 9px;
-  background: #3869c9;
-  color: #fff;
+  background: var(--accent);
+  color: var(--bg);
 }
 .login-brand strong {
   display: block;
   font-size: 19px;
   font-weight: 700;
-  letter-spacing: 0.2px;
+  letter-spacing: 0;
 }
 .login-brand strong em {
   font-style: normal;
-  color: #598aff;
+  color: var(--accent);
 }
 .login-brand p {
   margin: 2px 0 0;
   font-size: 11px;
-  color: #7e8796;
+  color: var(--muted);
 }
 .login-tabs {
   display: flex;
   gap: 22px;
   margin-top: 22px;
-  border-bottom: 1px solid #2a2e37;
+  border-bottom: 1px solid var(--border);
 }
 .login-tabs button {
   display: flex;
@@ -303,13 +301,13 @@ onMounted(() => {
   background: none;
   border: 0;
   border-bottom: 2px solid transparent;
-  color: #7e8796;
+  color: var(--muted);
   font-size: 13px;
   cursor: pointer;
 }
 .login-tabs button.active {
-  color: #d9dee7;
-  border-bottom-color: #598aff;
+  color: var(--text);
+  border-bottom-color: var(--accent);
 }
 .login-card h1 {
   margin: 20px 0 0;
@@ -319,7 +317,7 @@ onMounted(() => {
 .login-sub {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #7e8796;
+  color: var(--muted);
 }
 .login-form {
   margin-top: 20px;
@@ -334,7 +332,7 @@ onMounted(() => {
 }
 .login-label {
   font-size: 11px;
-  color: #aab2c0;
+  color: var(--muted);
 }
 .login-input {
   display: flex;
@@ -342,14 +340,14 @@ onMounted(() => {
   gap: 9px;
   height: 40px;
   padding: 0 12px;
-  background: #13161b;
-  border: 1px solid #2a2e37;
+  background: var(--bg);
+  border: 1px solid var(--border);
   border-radius: 5px;
-  color: #7e8796;
+  color: var(--muted);
   transition: border-color 0.15s;
 }
 .login-input:focus-within {
-  border-color: #598aff;
+  border-color: var(--accent);
 }
 .login-input input {
   flex: 1;
@@ -358,11 +356,11 @@ onMounted(() => {
   background: transparent;
   border: 0;
   outline: 0;
-  color: #d9dee7;
+  color: var(--text);
   font-size: 13px;
 }
 .login-input input::placeholder {
-  color: #59606e;
+  color: var(--muted);
 }
 .login-captcha {
   display: flex;
@@ -378,14 +376,14 @@ onMounted(() => {
   display: grid;
   place-items: center;
   padding: 0;
-  background: #13161b;
-  border: 1px solid #2a2e37;
+  background: var(--bg);
+  border: 1px solid var(--border);
   border-radius: 5px;
   cursor: pointer;
   overflow: hidden;
 }
 .captcha-image:hover {
-  border-color: #598aff;
+  border-color: var(--accent);
 }
 .captcha-image img {
   display: block;
@@ -395,7 +393,7 @@ onMounted(() => {
 }
 .captcha-image span {
   font-size: 10px;
-  color: #59606e;
+  color: var(--muted);
 }
 .captcha-image.loading {
   pointer-events: none;
@@ -404,10 +402,10 @@ onMounted(() => {
 .login-error {
   margin: 0;
   padding: 9px 12px;
-  background: #ef535012;
-  border: 1px solid #ef535040;
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
   border-radius: 5px;
-  color: #ef5350;
+  color: var(--red);
   font-size: 12px;
 }
 .login-submit {
@@ -417,17 +415,17 @@ onMounted(() => {
   gap: 8px;
   height: 42px;
   margin-top: 2px;
-  background: #598aff;
+  background: var(--accent);
   border: 0;
   border-radius: 5px;
-  color: #fff;
+  color: var(--bg);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.15s;
 }
 .login-submit:hover:not(:disabled) {
-  background: #4777ec;
+  filter: brightness(0.94);
 }
 .login-submit:disabled {
   opacity: 0.55;

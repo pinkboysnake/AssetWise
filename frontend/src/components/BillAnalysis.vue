@@ -672,8 +672,8 @@ const insights = computed(() => {
   background: #ef535018;
 }
 .bill-message.warn {
-  color: #f5a04b;
-  background: #f5a04b18;
+  color: var(--chart-gold);
+  background: color-mix(in srgb, var(--chart-gold) 10%, transparent);
 }
 .bill-message.ok {
   color: var(--green);

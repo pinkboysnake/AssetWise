@@ -22,7 +22,15 @@ const props = defineProps({
 });
 const emit = defineEmits(["open"]);
 
-const WINDOW_DAYS = { "1y": 366, "3y": 1096, "5y": 1830, "10y": 3660 };
+const WINDOW_DAYS = {
+  "1mo": 31,
+  "3mo": 93,
+  "6mo": 186,
+  "1y": 366,
+  "3y": 1096,
+  "5y": 1830,
+  "10y": 3660,
+};
 const feeText = `${(FEE_RATE * 100).toFixed(1)}%`;
 
 watch(

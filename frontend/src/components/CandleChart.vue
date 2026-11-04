@@ -10,6 +10,7 @@ import {
   createChart,
   createSeriesMarkers,
 } from "lightweight-charts";
+import { DEFAULT_THEME, themePalette } from "../theme";
 
 const props = defineProps({
   bars: { type: Array, default: () => [] },
@@ -17,7 +18,7 @@ const props = defineProps({
   showAverage: Boolean,
   averagePeriods: { type: Array, default: () => [20] },
   showCrosshair: { type: Boolean, default: true },
-  theme: { type: String, default: "dark" },
+  theme: { type: String, default: DEFAULT_THEME },
   showMacd: Boolean,
   macd: { type: Object, default: null },
   buyMarkers: { type: Array, default: () => [] },
@@ -48,32 +49,58 @@ function paneBottom() {
 }
 
 function colors() {
-  const dark = props.theme === "dark";
+  const palette = themePalette(props.theme);
   return {
     layout: {
       background: {
         type: ColorType.Solid,
-        color: dark ? "#13161b" : "#ffffff",
+        color: palette.bg,
       },
-      textColor: dark ? "#8c939f" : "#6b7280",
+      textColor: palette.muted,
       fontFamily: '"IBM Plex Mono", Consolas, monospace',
       fontSize: 11,
       attributionLogo: true,
     },
     grid: {
-      vertLines: { color: dark ? "#1e222a" : "#f0f1f4" },
-      horzLines: { color: dark ? "#1e222a" : "#f0f1f4" },
+      vertLines: { color: palette["chart-grid"] },
+      horzLines: { color: palette["chart-grid"] },
     },
     rightPriceScale: {
-      borderColor: dark ? "#2a2e37" : "#e3e5e9",
+      borderColor: palette.border,
       scaleMargins: { top: 0.1, bottom: paneBottom() },
     },
     timeScale: {
-      borderColor: dark ? "#2a2e37" : "#e3e5e9",
+      borderColor: palette.border,
       rightOffset: 6,
       barSpacing: 9,
       minBarSpacing: 2,
     },
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: {
+        color: palette.muted,
+        labelBackgroundColor: palette.accent,
+        visible: props.showCrosshair,
+        labelVisible: props.showCrosshair,
+      },
+      horzLine: {
+        color: palette.muted,
+        labelBackgroundColor: palette.accent,
+        visible: props.showCrosshair,
+        labelVisible: props.showCrosshair,
+      },
+    },
+  };
+}
+
+function candleOptions() {
+  const palette = themePalette(props.theme);
+  return {
+    upColor: palette.green,
+    downColor: palette.red,
+    borderVisible: false,
+    wickUpColor: palette.green,
+    wickDownColor: palette.red,
   };
 }
 
@@ -100,28 +127,29 @@ function applyScaleMargins() {
 
 function update() {
   if (!chart) return;
+  const palette = themePalette(props.theme);
   const zoneByDate = new Map(props.zoneBands.map((band) => [band.date, band]));
   const zoneColors = {
     bottom: {
-      upColor: "#00c853",
-      downColor: "#00c853",
-      wickUpColor: "#00c853",
-      wickDownColor: "#00c853",
-      borderColor: "#00c853",
+      upColor: palette.green,
+      downColor: palette.green,
+      wickUpColor: palette.green,
+      wickDownColor: palette.green,
+      borderColor: palette.green,
     },
     top: {
-      upColor: "#ff1744",
-      downColor: "#ff1744",
-      wickUpColor: "#ff1744",
-      wickDownColor: "#ff1744",
-      borderColor: "#ff1744",
+      upColor: palette.red,
+      downColor: palette.red,
+      wickUpColor: palette.red,
+      wickDownColor: palette.red,
+      borderColor: palette.red,
     },
     middle: {
-      upColor: "#808080",
-      downColor: "#808080",
-      wickUpColor: "#808080",
-      wickDownColor: "#808080",
-      borderColor: "#808080",
+      upColor: palette["chart-neutral"],
+      downColor: palette["chart-neutral"],
+      wickUpColor: palette["chart-neutral"],
+      wickDownColor: palette["chart-neutral"],
+      borderColor: palette["chart-neutral"],
     },
   };
   candles.setData(
@@ -151,7 +179,7 @@ function update() {
     props.bars.map((bar) => ({
       time: bar.date,
       value: bar.volume,
-      color: bar.close >= bar.open ? "#26a69a60" : "#ef535060",
+      color: `${bar.close >= bar.open ? palette.green : palette.red}60`,
     })),
   );
   if (props.macd) {
@@ -160,7 +188,7 @@ function update() {
       props.bars.map((bar, index) => ({
         time: bar.date,
         value: macd.hist[index],
-        color: macd.hist[index] >= 0 ? "#26a69a60" : "#ef535060",
+        color: `${macd.hist[index] >= 0 ? palette.green : palette.red}60`,
       })),
     );
     macdDif.setData(
@@ -187,6 +215,7 @@ function update() {
 
 function setMarkers() {
   if (!chart || !candles) return;
+  const palette = themePalette(props.theme);
   if (!props.buyMarkers.length && !props.sellMarkers.length) {
     createSeriesMarkers(candles, []);
     return;
@@ -212,8 +241,8 @@ function setMarkers() {
       });
     }
   };
-  push(props.buyMarkers, "belowBar", "#f5d76e", "arrowUp", "买");
-  push(props.sellMarkers, "aboveBar", "#2962ff", "arrowDown", "停");
+  push(props.buyMarkers, "belowBar", palette["chart-gold"], "arrowUp", "买");
+  push(props.sellMarkers, "aboveBar", palette["chart-blue"], "arrowDown", "停");
   markers.sort((left, right) => left.time.localeCompare(right.time));
   createSeriesMarkers(candles, markers);
 }
@@ -245,7 +274,7 @@ function handleContainerClick(event) {
         time: point.date,
         position: "inBar",
         shape: "circle",
-        color: "#f5d76e",
+        color: themePalette(props.theme)["chart-gold"],
         size: index === 0 ? 1.2 : 1.5,
       })),
     );
@@ -283,13 +312,18 @@ function updateAverages() {
 function configureAverages() {
   if (!chart) return;
   for (const { series } of averages) chart.removeSeries(series);
-  const colors = { 20: "#b7791f", 60: "#2962ff", 120: "#b33677" };
+  const palette = themePalette(props.theme);
+  const colors = {
+    20: palette["chart-gold"],
+    60: palette["chart-blue"],
+    120: palette["chart-violet"],
+  };
   averages = [...new Set(props.averagePeriods)]
     .filter((period) => Number.isInteger(period) && period > 0)
     .map((period) => ({
       period,
       series: chart.addSeries(LineSeries, {
-        color: colors[period] || "#6b7280",
+        color: colors[period] || palette.muted,
         lineWidth: 1,
         visible: props.showAverage,
         priceLineVisible: false,
@@ -301,25 +335,11 @@ function configureAverages() {
 }
 
 onMounted(() => {
+  const palette = themePalette(props.theme);
   chart = createChart(container.value, {
     ...colors(),
     width: container.value.clientWidth,
     height: container.value.clientHeight,
-    crosshair: {
-      mode: CrosshairMode.Normal,
-      vertLine: {
-        color: "#777f8e",
-        labelBackgroundColor: "#414957",
-        visible: props.showCrosshair,
-        labelVisible: props.showCrosshair,
-      },
-      horzLine: {
-        color: "#777f8e",
-        labelBackgroundColor: "#414957",
-        visible: props.showCrosshair,
-        labelVisible: props.showCrosshair,
-      },
-    },
     localization: { locale: "zh-CN" },
     handleScroll: {
       mouseWheel: true,
@@ -328,13 +348,7 @@ onMounted(() => {
       vertTouchDrag: false,
     },
   });
-  candles = chart.addSeries(CandlestickSeries, {
-    upColor: "#26a69a",
-    downColor: "#ef5350",
-    borderVisible: false,
-    wickUpColor: "#26a69a",
-    wickDownColor: "#ef5350",
-  });
+  candles = chart.addSeries(CandlestickSeries, candleOptions());
   volume = chart.addSeries(HistogramSeries, {
     priceFormat: { type: "volume" },
     priceScaleId: "volume",
@@ -350,7 +364,7 @@ onMounted(() => {
   });
   macdDif = chart.addSeries(LineSeries, {
     priceScaleId: "macd",
-    color: "#e6b85c",
+    color: palette["chart-gold"],
     lineWidth: 1,
     visible: props.showMacd,
     priceLineVisible: false,
@@ -359,7 +373,7 @@ onMounted(() => {
   });
   macdDea = chart.addSeries(LineSeries, {
     priceScaleId: "macd",
-    color: "#5288ff",
+    color: palette["chart-blue"],
     lineWidth: 1,
     visible: props.showMacd,
     priceLineVisible: false,
@@ -367,21 +381,21 @@ onMounted(() => {
     crosshairMarkerVisible: false,
   });
   zoneBottom = chart.addSeries(LineSeries, {
-    color: "#00c853",
+    color: palette.green,
     lineWidth: 2,
     priceLineVisible: false,
     lastValueVisible: false,
     crosshairMarkerVisible: false,
   });
   zoneTop = chart.addSeries(LineSeries, {
-    color: "#ff1744",
+    color: palette.red,
     lineWidth: 2,
     priceLineVisible: false,
     lastValueVisible: false,
     crosshairMarkerVisible: false,
   });
   measureLine = chart.addSeries(LineSeries, {
-    color: "#f5d76e",
+    color: palette["chart-gold"],
     lineWidth: 2,
     lineStyle: LineStyle.Dashed,
     priceLineVisible: false,
@@ -444,7 +458,19 @@ watch(
 );
 watch(
   () => props.theme,
-  () => chart?.applyOptions(colors()),
+  () => {
+    if (!chart) return;
+    const palette = themePalette(props.theme);
+    chart.applyOptions(colors());
+    candles.applyOptions(candleOptions());
+    macdDif.applyOptions({ color: palette["chart-gold"] });
+    macdDea.applyOptions({ color: palette["chart-blue"] });
+    zoneBottom.applyOptions({ color: palette.green });
+    zoneTop.applyOptions({ color: palette.red });
+    measureLine.applyOptions({ color: palette["chart-gold"] });
+    configureAverages();
+    update();
+  },
 );
 watch(
   () => props.showVolume,

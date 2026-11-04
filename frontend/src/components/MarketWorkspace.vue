@@ -8,6 +8,7 @@ import {
   CandlestickChart,
   ChevronDown,
   Crosshair,
+  Eye,
   Expand,
   Landmark,
   Layers,
@@ -20,6 +21,7 @@ import {
   Receipt,
   RefreshCw,
   Ruler,
+  ScatterChart,
   Search,
   Star,
   Sun,
@@ -35,6 +37,7 @@ import BillAnalysis from "./BillAnalysis.vue";
 import TreasuryYields from "./TreasuryYields.vue";
 import HoldingsView from "./HoldingsView.vue";
 import StrategyView from "./StrategyView.vue";
+import CorrelationView from "./CorrelationView.vue";
 import {
   fetchNAS100Data,
   fetchStockData,
@@ -45,14 +48,16 @@ import {
 import { getStoredUser, logout } from "../api/authService";
 import { compact, number, percentText, price, signed, ticker } from "../format";
 import { SYMBOL_NAMES as names, isValidSymbol } from "../symbols";
+import { DEFAULT_THEME, THEME_OPTIONS } from "../theme";
 
 const symbol = ref("^NDX");
 const period = ref("1y");
 const interval = ref("D");
-const theme = ref("dark");
+const theme = defineModel("theme", { type: String, default: DEFAULT_THEME });
+const themeIcons = { comfort: Eye, dark: Moon, light: Sun };
 const view = ref("chart");
-const pageView = computed(
-  () => view.value === "bill" || view.value === "treasury",
+const pageView = computed(() =>
+  ["bill", "treasury", "correlation"].includes(view.value),
 );
 const activeStrategy = ref(null);
 const measureMode = ref(false);
@@ -193,10 +198,16 @@ function resetDetailsResize() {
 let requestId = 0;
 let disposed = false;
 let poll;
+let quotePoll;
 let liveRefreshing = false;
-const LIVE_REFRESH_MS = 10000;
+let quotesRefreshing = false;
+const LIVE_REFRESH_MS = 3000;
+const QUOTE_REFRESH_MS = 10000;
 let noticeTimer;
 const periods = [
+  { value: "1mo", label: "1个月" },
+  { value: "3mo", label: "3个月" },
+  { value: "6mo", label: "6个月" },
   { value: "1y", label: "1年" },
   { value: "3y", label: "3年" },
   { value: "5y", label: "5年" },
@@ -366,7 +377,11 @@ async function load(background = false) {
     rows.value = [];
   }
   try {
-    const response = await fetchStockData(selected, period.value);
+    const incremental = background && rows.value.length > 0;
+    const response = await fetchStockData(
+      selected,
+      incremental ? "5d" : period.value,
+    );
     if (current !== requestId || disposed) return;
     const unique = new Map();
     for (const row of response.data?.data || []) {
@@ -385,8 +400,17 @@ async function load(background = false) {
       if (!background) throw new Error("该标的暂无可用日线数据");
       return;
     }
-    rows.value = data;
-    storeQuote(selected, data);
+    if (incremental) {
+      const merged = new Map(rows.value.map((row) => [row.date, row]));
+      const firstDate = rows.value[0].date;
+      for (const row of data) {
+        if (row.date >= firstDate) merged.set(row.date, row);
+      }
+      rows.value = [...merged.values()].sort((left, right) =>
+        left.date.localeCompare(right.date),
+      );
+    } else rows.value = data;
+    storeQuote(selected, rows.value);
     if (strategySymbol !== selected) {
       strategySymbol = selected;
       strategyRows.value = [];
@@ -424,24 +448,30 @@ async function load(background = false) {
 
 async function refreshQuotes() {
   const list = allSymbols.value;
-  if (!list.length) return;
-  // 后端单次最多 50 个标的
-  const batches = [];
-  for (let index = 0; index < list.length; index += 50)
-    batches.push(list.slice(index, index + 50));
-  const responses = await Promise.all(
-    batches.map((batch) => fetchStockQuotes(batch).catch(() => null)),
-  );
-  if (disposed) return;
-  for (const response of responses) {
-    for (const [value, quote] of Object.entries(response?.quotes || {})) {
-      quotes.value[value] = {
-        close: quote.close,
-        date: quote.date,
-        change: quote.change,
-        percent: quote.percent,
-      };
+  if (!list.length || quotesRefreshing || document.hidden) return;
+  quotesRefreshing = true;
+  try {
+    // 后端单次最多 50 个标的
+    const batches = [];
+    for (let index = 0; index < list.length; index += 50)
+      batches.push(list.slice(index, index + 50));
+    const responses = await Promise.all(
+      batches.map((batch) => fetchStockQuotes(batch).catch(() => null)),
+    );
+    if (disposed) return;
+    for (const response of responses) {
+      for (const [value, quote] of Object.entries(response?.quotes || {})) {
+        if (value === symbol.value && rows.value.length) continue;
+        quotes.value[value] = {
+          close: quote.close,
+          date: quote.date,
+          change: quote.change,
+          percent: quote.percent,
+        };
+      }
     }
+  } finally {
+    quotesRefreshing = false;
   }
 }
 
@@ -572,16 +602,19 @@ async function refreshLive() {
   if (liveRefreshing || document.hidden) return;
   liveRefreshing = true;
   try {
-    await Promise.all([
-      marketOpen() || symbol.value.endsWith("-USD") ? load(true) : null,
-      refreshQuotes(),
-    ]);
+    if (marketOpen() || symbol.value.endsWith("-USD")) await load(true);
   } finally {
     liveRefreshing = false;
   }
 }
+function refreshVisible() {
+  if (document.hidden) return;
+  refreshLive();
+  refreshQuotes();
+}
 onMounted(() => {
   document.addEventListener("pointerdown", closeIndicatorMenu);
+  document.addEventListener("visibilitychange", refreshVisible);
   load();
   loadList();
   fetchSystemStatus()
@@ -605,12 +638,15 @@ onMounted(() => {
     })
     .catch(() => {});
   poll = setInterval(refreshLive, LIVE_REFRESH_MS);
+  quotePoll = setInterval(refreshQuotes, QUOTE_REFRESH_MS);
 });
 onUnmounted(() => {
   disposed = true;
   requestId++;
   document.removeEventListener("pointerdown", closeIndicatorMenu);
+  document.removeEventListener("visibilitychange", refreshVisible);
   clearInterval(poll);
+  clearInterval(quotePoll);
   clearTimeout(noticeTimer);
 });
 </script>
@@ -641,6 +677,12 @@ onUnmounted(() => {
         <button :class="{ active: view === 'data' }" @click="view = 'data'">
           <Table2 :size="16" />历史数据
         </button>
+        <button
+          :class="{ active: view === 'correlation' }"
+          @click="view = 'correlation'"
+        >
+          <ScatterChart :size="16" />相关系数
+        </button>
         <button :class="{ active: view === 'bill' }" @click="view = 'bill'">
           <Receipt :size="16" />账单分析
         </button>
@@ -661,17 +703,22 @@ onUnmounted(() => {
                 ? "服务已连接"
                 : "服务未连接"
           }}</span
-        ><button
-          class="icon-button"
-          :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
-          :aria-label="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
-          @click="theme = theme === 'dark' ? 'light' : 'dark'"
         >
-          <Sun v-if="theme === 'dark'" :size="18" /><Moon
-            v-else
-            :size="18"
-          /></button
-        ><button
+        <div class="theme-switch" role="group" aria-label="界面主题">
+          <button
+            v-for="option in THEME_OPTIONS"
+            :key="option.value"
+            class="icon-button"
+            :class="{ selected: theme === option.value }"
+            :title="`${option.label}主题`"
+            :aria-label="`${option.label}主题`"
+            :aria-pressed="theme === option.value"
+            @click="theme = option.value"
+          >
+            <component :is="themeIcons[option.value]" :size="17" />
+          </button>
+        </div>
+        <button
           class="avatar"
           :title="`${getStoredUser() || 'A'}（点击退出登录）`"
           aria-label="退出登录"
@@ -790,7 +837,8 @@ onUnmounted(() => {
     </div>
 
     <BillAnalysis v-if="view === 'bill'" />
-    <TreasuryYields v-if="view === 'treasury'" />
+    <TreasuryYields v-if="view === 'treasury'" :theme="theme" />
+    <CorrelationView v-if="view === 'correlation'" />
 
     <div
       v-show="!pageView"
