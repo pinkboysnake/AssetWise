@@ -1,13 +1,13 @@
 # 📈 AssetWise 资产策略分析系统
 
-一个基于 **Vue 3 + FastAPI** 的全栈行情工作台：自动抓取纳斯达克100、标普500、成份股、主流加密货币与全球指数行情，提供 K 线图表、技术指标、定投策略回测、持仓分析、美债收益率和个人账单分析。
+一个基于 **Vue 3 + FastAPI** 的全栈行情工作台：自动抓取纳斯达克100、标普500、成份股、主流加密货币与全球指数行情，提供 K 线图表、技术指标、交易策略回测、资产相关系数、持仓分析、美债收益率和个人账单分析。
 
 ## ✨ 功能特性
 
 ### 行情工作台（前端）
 
 - **专业 K 线图表**（lightweight-charts）
-  - 日 / 周 / 月线切换，多时间周期（1天 ~ 10年 / YTD / 全部）
+  - 日 / 周 / 月线切换，支持 1个月 / 3个月 / 6个月 / 1年 / 3年 / 5年 / 10年 / 20年历史范围
   - 十字光标、缩放、自适应、全屏、图表截图、K 线 CSV 导出
   - 区间测量工具（点选两点查看涨跌幅）
 - **技术指标**
@@ -19,8 +19,14 @@
   - BTC · 156 周均线倍数定投（倍数 ≤1 日投 100 元，进入顶部区停止）
   - 趋势 / 动量 / 突破 / 均值回归 / 网格 / 轮动 / 配对 / 价值平均等策略，可按类型筛选，按年化收益排序
   - 回测口径：每笔成交 0.1% 手续费；闲置现金按 13 周美债收益率（^IRX）计息；非美元资产按汇率折算美元；年化收益按资金流 XIRR 计算（不足 90 天不年化），夏普比率扣除无风险利率
-  - 策略页可切换 1年 / 3年 / 5年 / 10年 回测区间，策略结果可保存到数据库（策略表）
+  - 策略页与行情图表共用 1个月至20年的范围选项；指标使用完整历史预热，参考指数和汇率不再受10年上限限制；策略结果可保存到数据库（策略表）
   - 历史回测存在过拟合风险，结果仅供参考
+- **资产相关系数**
+  - 黄金（GLD）、标普500、纳斯达克100、比特币、美国13周美债收益率、美元指数、布伦特原油（BZ=F，显示代码 BRN1!）共7类资产，可切换任意资产作为基准
+  - 支持 1个月 / 3个月 / 6个月 / 1年 / 3年 / 5年 / 10年 / 20年共8个窗口，提供两两相关矩阵、按所选窗口降序排列的比较表、散点图与回归线
+  - 使用共同交易日的日收益率计算 Pearson 相关系数；美债使用收益率日变动（基点），不是债券价格回报
+  - 数据不足20年的资产按实际重叠区间计算，可查看样本数和起止日期；不补造历史数据
+  - 一次批量请求获取所需历史，服务端缓存快照5分钟并合并并发查询；前端复用收益率序列和各窗口计算结果，切换年限无需重新取数
 - **持仓分析**
   - 输入各资产持仓数量或金额，按最新价与 USD/CNY 换算为人民币
   - 可添加任意 Yahoo 代码作为自定义资产（USD / CNY 计价），数量为 0 时可删除
@@ -34,15 +40,16 @@
   - 数据来自美国财政部 CMT 收益率（FRED 公开数据）：1个月 / 3个月 / 6个月 / 1年 / 2年 / 10年
   - 收益率曲线（最新 / 1个月前 / 1年前）、历史走势、期限利差（10Y-2Y、10Y-3M，倒挂标识）
 - **其它**
-  - 自选列表（localStorage 持久化）、标的搜索（可添加任意 Yahoo 代码到自选），左侧栏可拖拽调宽、向右拖到底完全折叠，详情面板高度可拖拽
-  - 深色 / 浅色主题、实时时钟
+  - 自选列表（localStorage 持久化）、标的搜索（可添加任意 Yahoo 代码到自选），右侧自选栏可拖拽调宽、向右拖到底完全折叠，详情面板高度可拖拽
+  - 护眼 / 深色 / 浅色主题、实时时钟
   - 覆盖 NAS100 成份股、BTC / ETH / SOL / DOGE / PEPE / RWUSD 等加密货币、标普500、美债收益率指数（^IRX / ^FVX / ^TNX / ^TYX）、富时100（UK100）、日经225、KOSPI
 
 ### API 服务（后端）
 
-- FastAPI 异步 RESTful 接口，GZip 压缩响应，JWT + 验证码登录（除登录注册外的接口均需登录）
+- FastAPI 异步 RESTful 接口，GZip 压缩响应，JWT + 验证码登录；行情、相关系数、持仓、策略、账单等业务接口均需登录
 - **安全默认值**：默认只监听 127.0.0.1；注册默认关闭；JWT 密钥与管理员密码不再写死在代码里
 - **多级缓存**：Redis（默认），连接失败自动回退进程内内存缓存
+- **相关系数快照**：批量返回7类资产的日期与收盘价，只传输20年窗口及起点前参考日所需的数据；部分资产失败单独报告错误，失败快照不缓存
 - **数据持久化**：SQLAlchemy Async，主库由 `DATABASE_URL` 决定（MySQL / SQLite，连接失败自动回退 SQLite）；行情按日 upsert；持仓、策略、账单（含每日明细）均入库
 - **自动备份**：主库为 MySQL 时每天 3:30 全量备份到 `backend/AssetWise.db`（手动：`python backup_db.py`）
 - **上游降级**：Yahoo Finance 不可用时自动回退数据库存量数据
@@ -75,7 +82,7 @@ AssetWise/
 │       └── routers/
 │           ├── auth.py         # /api/auth/*        验证码、登录、注册
 │           ├── data.py         # /api/data/*        指数与系统状态
-│           ├── stocks.py       # /api/stocks/*      列表、批量行情、历史K线
+│           ├── stocks.py       # /api/stocks/*      列表、批量行情、相关性快照、历史K线
 │           ├── holdings.py     # /api/holdings      持仓数据读写（跨设备持久化）
 │           ├── strategies.py   # /api/strategies    交易策略保存
 │           ├── bills.py        # /api/bills/*       账单上传、导入导出
@@ -85,11 +92,13 @@ AssetWise/
 │   │   ├── App.vue
 │   │   ├── api/stockService.js # API 服务层（统一请求封装、超时处理）
 │   │   ├── strategies.js       # 策略回测引擎（手续费、现金利息、XIRR、夏普）
+│   │   ├── correlations.js     # 相关系数、收益率预处理、窗口结果复用
 │   │   ├── referenceStore.js   # 回测参考序列（美债、汇率等）缓存
 │   │   ├── format.js / symbols.js  # 数字格式化 / 标的名称与代码校验
 │   │   └── components/
 │   │       ├── MarketWorkspace.vue  # 行情工作台主界面（图表/自选/数据视图）
 │   │       ├── StrategyView.vue     # 策略回测页
+│   │       ├── CorrelationView.vue  # 资产相关矩阵、窗口比较与散点图
 │   │       ├── HoldingsView.vue     # 持仓分析页
 │   │       ├── BillAnalysis.vue     # 账单分析（OCR 上传、Excel 导入导出、趋势图）
 │   │       ├── TreasuryYields.vue   # 美债收益率（曲线、走势、利差）
@@ -98,7 +107,7 @@ AssetWise/
 │   │       ├── ClockLabel.vue       # 实时时钟
 │   │       └── Dashboard.vue        # 简易仪表盘组件
 │   ├── package.json
-│   ├── tests/                  # 策略引擎单元测试（node --test）
+│   ├── tests/                  # 策略、相关系数、行情刷新与主题测试（node --test）
 │   └── Dockerfile
 ├── data/                       # 数据目录
 ├── docker-compose.yml          # MySQL + Redis + 前后端一键编排
@@ -111,8 +120,8 @@ AssetWise/
 
 ### 前提条件
 
-- Python 3.10+
-- Node.js 20+
+- Python 3.10+（推荐 3.11 / 3.12；固定版本依赖在更新的 Python 上可能存在安装兼容问题）
+- Node.js 22.12+，或 Node.js 20.x 的 20.19+ 版本（Vite 8 要求）
 - （可选）Redis / MySQL，未安装时自动回退内存缓存与 SQLite
 
 ### 方式一：一键启动脚本
@@ -127,24 +136,44 @@ chmod +x start.sh && ./start.sh
 
 ### 方式二：手动启动
 
-**后端：**
+**后端（Windows PowerShell，首次安装）：**
+
+```powershell
+cd backend
+python -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe main.py
+```
+
+已有 `backend/venv` 时，以后从项目根目录启动只需：
+
+```powershell
+cd backend
+.\venv\Scripts\python.exe main.py
+```
+
+无需先激活虚拟环境。如果已经在 `backend` 目录，直接执行第二行。项目根目录的 `venv` 与 `backend/venv` 是不同环境，请使用后端环境，避免 `ModuleNotFoundError: No module named 'fastapi'`。
+
+**后端（Linux / macOS，首次安装）：**
 
 ```bash
 cd backend
-python -m venv venv
-.\venv\Scripts\activate        # Windows
-source venv/bin/activate       # Linux/Mac
-pip install -r requirements.txt
-python main.py                 # http://localhost:8000
+python3 -m venv venv
+./venv/bin/python -m pip install -r requirements.txt
+./venv/bin/python main.py
 ```
 
-**前端（新终端）：**
+首次启动前按下文配置后端 `.env`；如果没有账号，使用账号管理命令创建。后端由 Uvicorn 运行 FastAPI，默认地址为 `http://127.0.0.1:8000`，保持终端打开，按 `Ctrl+C` 停止。
+
+**前端（从项目根目录另开终端）：**
 
 ```bash
 cd frontend
 npm install
 npm run dev                    # http://localhost:5173
 ```
+
+如果 PowerShell 阻止运行 `npm.ps1`，使用 `npm.cmd install` 和 `npm.cmd run dev`。后续启动无需重复安装依赖。
 
 ### 方式三：Docker Compose
 
@@ -172,6 +201,7 @@ docker-compose up -d
 | GET    | `/api/data/status`                               | 系统运行状态                         |
 | GET    | `/api/stocks/list`                               | 标的列表（成份股 + 加密货币 + 指数） |
 | GET    | `/api/stocks/quotes?symbols=AAPL,MSFT&period=5d` | 批量最新行情（最多 50 个标的）       |
+| GET    | `/api/stocks/correlations`                       | 7类资产相关性历史快照，缓存5分钟     |
 | GET    | `/api/stocks/{symbol}?period=1mo`                | 单标的历史 K 线数据                  |
 | POST   | `/api/stocks/fetch`                              | 手动触发全量数据抓取                 |
 | GET    | `/api/holdings`                                  | 获取持仓数据                         |
@@ -188,7 +218,9 @@ docker-compose up -d
 | GET    | `/api/auth/captcha` / `/me` / `/options`         | 验证码 / 当前用户 / 是否开放注册     |
 | POST   | `/api/auth/login` / `/register`                  | 登录 / 注册（默认关闭）              |
 
-**period 支持**：`1d` `5d` `1mo` `3mo` `6mo` `1y` `2y` `3y` `5y` `10y` `ytd` `max`
+**period 支持**：`1d` `5d` `1mo` `3mo` `6mo` `1y` `2y` `3y` `5y` `10y` `20y` `ytd` `max`。这是历史行情 API 的范围，前端按钮使用上文列出的8个范围。
+
+**相关性快照**：`/api/stocks/correlations` 返回 `history`、`errors` 和 `timestamp`。`history` 按资产代码存放 `{date, close}` 日线，`errors` 按资产代码报告失败原因；20年窗口之前保留参考价格以计算首日收益率。页面展示的是快照时间，缓存有效期内不会因重复查询而伪装成新数据。
 
 ## ⚙️ 配置
 
@@ -210,7 +242,7 @@ ALLOW_REGISTER=false   # 默认关闭注册
 # ADMIN_PASSWORD=""   # 用户表为空时用它创建 admin；留空则不自动建号
 ```
 
-账号管理：`cd backend && python set_password.py <用户名>` 创建账号或修改密码（所有账号共享同一份持仓/策略/账单数据）。
+账号管理：在 `backend` 目录执行 `.\venv\Scripts\python.exe set_password.py <用户名>` 创建账号或修改密码；Linux / macOS 使用 `./venv/bin/python set_password.py <用户名>`。所有账号共享同一份持仓、策略和账单数据。
 
 ### 前端 `frontend/.env`
 
@@ -221,25 +253,33 @@ VITE_API_URL=http://localhost:8000
 ## ⏰ 定时任务与缓存策略
 
 - **定时任务**：每天美东时间 9:30 AM 自动抓取指数 + 全部成份股最新数据；每天本地 3:30 备份 MySQL 到 SQLite
-- **缓存 TTL**：盘中（美东 9:30–16:00）及加密货币 2 秒；非盘中短周期 300 秒、长周期 6 小时
+- **行情缓存 TTL**：盘中（美东 9:30–16:00）及加密货币、外汇、期货行情 2 秒；其他情况下短周期 300 秒、长周期 6 小时
+- **相关性快照**：独立缓存5分钟，同一轮并发请求共享取数；只缓存全部资产成功的快照。首次查询耗时仍取决于行情源，5分钟缓存不代表实时行情。
 - **前端刷新**：当前图表盘中每 3 秒增量刷新最近 5 天（加密货币全天刷新），侧栏报价每 10 秒刷新，每批最多 50 个标的；后台标签页暂停，回到页面立即刷新，慢请求不重叠。刷新频率不代表数据源实时性，Yahoo 行情仍可能延迟，失败时可能使用数据库旧数据。
-- **降级链路**：Redis 缓存 → 数据库存量数据 → Yahoo Finance 实时抓取（失败自动回退 DB）
+- **降级链路**：优先读取缓存；满足覆盖范围与收盘确认条件时可使用数据库，否则请求 Yahoo Finance，失败时尝试数据库存量数据。完整历史 `max` 不再仅凭数据库记录条数判断完整，避免把10年数据误用于20年分析。
 
 ## 🧪 测试
 
-```bash
-cd backend
-python -m unittest test_tasks test_bill_excel
+从项目根目录运行（Windows PowerShell）：
 
-cd frontend
-npm test
+```powershell
+Push-Location backend
+.\venv\Scripts\python.exe -m unittest test_tasks test_bill_excel
+Pop-Location
+
+Push-Location frontend
+npm.cmd test
+npm.cmd run build
+Pop-Location
 ```
+
+Linux / macOS 可分别在 `backend`、`frontend` 目录使用 `./venv/bin/python -m unittest test_tasks test_bill_excel`、`npm test` 和 `npm run build`。测试覆盖行情校验与缓存、相关性快照与并发合并、20年计算窗口、策略回测、账单 Excel 和主题等功能。
 
 ## 🛠️ 技术栈
 
 | 层     | 技术                                                                                                      |
 | ------ | --------------------------------------------------------------------------------------------------------- |
-| 前端   | Vue 3（组合式 API）、Vite、lightweight-charts、lucide-vue-next                                            |
+| 前端   | Vue 3（组合式 API）、Vite 8、lightweight-charts、lucide-vue-next、simple-statistics                       |
 | 后端   | FastAPI、Uvicorn、httpx（异步）、APScheduler                                                              |
 | 存储   | SQLAlchemy Async + SQLite / MySQL、Redis 缓存（内存回退）                                                 |
 | 数据源 | [Yahoo Finance](https://finance.yahoo.com/) Chart API、[FRED](https://fred.stlouisfed.org/)（美债收益率） |
