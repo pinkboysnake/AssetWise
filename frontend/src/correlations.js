@@ -13,6 +13,7 @@ export const CORRELATION_ASSETS = [
     color: "#df7fa6",
   },
   { symbol: "DX-Y.NYB", label: "美元指数", short: "DXY", color: "#55bdcc" },
+  { symbol: "BZ=F", label: "布伦特原油", short: "BRN1!", color: "#8ba36b" },
 ];
 export const CORRELATION_BASES = [
   { symbol: GOLD_SYMBOL, label: "黄金", short: "GLD", color: "#d3b86a" },
@@ -26,7 +27,19 @@ export const CORRELATION_PERIODS = [
   { months: 36, label: "3年" },
   { months: 60, label: "5年" },
   { months: 120, label: "10年" },
+  { months: 240, label: "20年" },
 ];
+
+export function correlationStrength(value) {
+  if (!Number.isFinite(value) || Math.abs(value) > 1) return "不可用";
+  if (value === 0) return "无线性相关";
+  const magnitude = Math.abs(value);
+  const direction = value > 0 ? "正相关" : "负相关";
+  if (magnitude === 1) return `完全${direction}`;
+  if (magnitude >= 0.7) return `强${direction}`;
+  if (magnitude >= 0.3) return `中等${direction}`;
+  return `弱${direction}`;
+}
 
 export function rankCorrelations(assets, months) {
   const score = (asset) => {
@@ -85,32 +98,75 @@ export function correlationMatrix(
   asOf = new Date(),
   errors = {},
 ) {
-  const pairs = new Map();
-  return CORRELATION_BASES.map((base, baseIndex) => ({
-    ...base,
-    cells: CORRELATION_BASES.map((asset, assetIndex) => {
-      const key = [
-        Math.min(baseIndex, assetIndex),
-        Math.max(baseIndex, assetIndex),
-      ].join(":");
-      if (!pairs.has(key)) {
-        pairs.set(key, {
-          ...assetCorrelation(
-            history[base.symbol] || [],
-            history[asset.symbol] || [],
-            months,
+  return createCorrelationAnalysis(history, asOf).matrix(months, errors);
+}
+
+export function createCorrelationAnalysis(history, asOf = new Date()) {
+  const closes = new Map(
+    CORRELATION_BASES.map((asset) => [
+      asset.symbol,
+      closeByDate(
+        history[asset.symbol] || [],
+        asset.measure === "yield-change",
+      ),
+    ]),
+  );
+  const prepared = new Map();
+  const results = new Map();
+  const compare = (baseSymbol, assetSymbol, months) => {
+    const key = `${baseSymbol}:${assetSymbol}`;
+    const windowKey = `${key}:${months}`;
+    if (!results.has(windowKey)) {
+      if (!prepared.has(key)) {
+        prepared.set(
+          key,
+          correlationPoints(
+            closes.get(baseSymbol) || new Map(),
+            closes.get(assetSymbol) || new Map(),
             asOf,
             {
-              xMeasure: base.measure,
-              yMeasure: asset.measure,
+              xMeasure: CORRELATION_BASES.find(
+                (asset) => asset.symbol === baseSymbol,
+              )?.measure,
+              yMeasure: CORRELATION_BASES.find(
+                (asset) => asset.symbol === assetSymbol,
+              )?.measure,
             },
           ),
-          error: errors[base.symbol] || errors[asset.symbol] || "",
-        });
+        );
       }
-      return { ...asset, ...pairs.get(key) };
-    }),
-  }));
+      const start = correlationStart(months, asOf);
+      results.set(
+        windowKey,
+        correlationResult(
+          prepared.get(key).filter((point) => point.date >= start),
+        ),
+      );
+    }
+    return results.get(windowKey);
+  };
+  return {
+    compare,
+    matrix(months, errors = {}) {
+      const pairs = new Map();
+      return CORRELATION_BASES.map((base, baseIndex) => ({
+        ...base,
+        cells: CORRELATION_BASES.map((asset, assetIndex) => {
+          const key = [
+            Math.min(baseIndex, assetIndex),
+            Math.max(baseIndex, assetIndex),
+          ].join(":");
+          if (!pairs.has(key)) {
+            pairs.set(key, {
+              ...compare(base.symbol, asset.symbol, months),
+              error: errors[base.symbol] || errors[asset.symbol] || "",
+            });
+          }
+          return { ...asset, ...pairs.get(key) };
+        }),
+      }));
+    },
+  };
 }
 
 export function assetCorrelation(
@@ -121,9 +177,17 @@ export function assetCorrelation(
   { xMeasure = "return", yMeasure = "return" } = {},
 ) {
   const start = correlationStart(months, asOf);
+  const points = correlationPoints(
+    closeByDate(baseRows, xMeasure === "yield-change"),
+    closeByDate(assetRows, yMeasure === "yield-change"),
+    asOf,
+    { xMeasure, yMeasure },
+  );
+  return correlationResult(points.filter((point) => point.date >= start));
+}
+
+function correlationPoints(gold, asset, asOf, { xMeasure, yMeasure }) {
   const end = new Date(asOf).toISOString().slice(0, 10);
-  const gold = closeByDate(baseRows, xMeasure === "yield-change");
-  const asset = closeByDate(assetRows, yMeasure === "yield-change");
   const dates = [...gold.keys()]
     .filter((date) => asset.has(date) && date <= end)
     .sort();
@@ -131,8 +195,7 @@ export function assetCorrelation(
   for (let index = 1; index < dates.length; index++) {
     const date = dates[index];
     const previous = dates[index - 1];
-    if (date < start || Date.parse(date) - Date.parse(previous) > 7 * 86400000)
-      continue;
+    if (Date.parse(date) - Date.parse(previous) > 7 * 86400000) continue;
     const x =
       xMeasure === "yield-change"
         ? (gold.get(date) - gold.get(previous)) * 100
@@ -144,6 +207,10 @@ export function assetCorrelation(
     if (Number.isFinite(x) && Number.isFinite(y))
       points.push({ date, previous, x, y });
   }
+  return points;
+}
+
+function correlationResult(points) {
   const result = {
     points,
     count: points.length,

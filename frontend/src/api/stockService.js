@@ -85,6 +85,10 @@ export async function fetchStockData(symbol, period = "1mo", interval = "1d") {
 }
 
 // 批量获取多只股票行情
+export const fetchCorrelationHistory = () =>
+  request("/api/stocks/correlations");
+
+// 批量获取多只股票行情
 export async function fetchStockQuotes(symbols, period = "5d") {
   try {
     return await request(

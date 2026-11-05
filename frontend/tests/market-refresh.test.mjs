@@ -100,6 +100,7 @@ test("chart and strategy share the monthly range controls", () => {
       ["3y", "3年"],
       ["5y", "5年"],
       ["10y", "10年"],
+      ["20y", "20年"],
     ],
   );
   assert.match(
@@ -133,6 +134,7 @@ for (const [period, days] of [
   ["1mo", 31],
   ["3mo", 93],
   ["6mo", 186],
+  ["20y", 7320],
 ]) {
   test(`${period} loads the requested chart range and matching strategy window`, async () => {
     const state = workspace({ period: { value: period } });
@@ -160,6 +162,53 @@ for (const [period, days] of [
     assert.equal((midnight - Date.parse(start)) / 86400000, days);
   });
 }
+
+test("twenty-year strategies load full history for indicator warmup", async () => {
+  const requested = [];
+  const state = workspace({
+    period: { value: "20y" },
+    strategySymbol: "",
+    strategyRows: { value: [] },
+  });
+  const fetchData = state.fetchStockData;
+  state.fetchStockData = async (_symbol, period) => {
+    requested.push(period);
+    return fetchData();
+  };
+  await state.load();
+  await new Promise(setImmediate);
+  assert.deepEqual(requested, ["20y", "max"]);
+  assert.equal(state.strategyRows.value.length, 2);
+});
+
+test("twenty-year daily history can fit the full chart viewport", () => {
+  const chartSource = readFileSync(
+    new URL("../src/components/CandleChart.vue", import.meta.url),
+    "utf8",
+  );
+  const { descriptor: chartDescriptor } = parse(chartSource);
+  const chartScript = compileScript(chartDescriptor, {
+    id: "chart-range-test",
+  });
+  const chartFunctions = chartScript.scriptSetupAst
+    .filter(
+      (node) =>
+        node.type === "FunctionDeclaration" &&
+        ["colors", "paneBottom"].includes(node.id.name),
+    )
+    .map((node) =>
+      chartDescriptor.scriptSetup.content.slice(node.start, node.end),
+    )
+    .join("\n");
+  const options = vm.runInNewContext(`${chartFunctions}; colors()`, {
+    props: {},
+    themePalette: () => ({}),
+    ColorType: { Solid: "solid" },
+    CrosshairMode: { Normal: 0 },
+  });
+  assert.ok(options.timeScale.minBarSpacing * 7320 <= 600);
+  assert.equal(options.timeScale.barSpacing, 9);
+});
 
 test("invalid background data preserves the existing chart", async () => {
   const state = workspace({

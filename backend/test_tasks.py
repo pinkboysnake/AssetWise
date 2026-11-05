@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -7,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app import tasks
+from app.cache import MemoryCache
 from app.tasks import _history, _valid_symbol, get_latest_nas100_data
 
 
@@ -96,8 +98,68 @@ async def yahoo_response(payload, status=200):
 
 
 class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_correlation_snapshot_is_compact_complete_and_cached(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
+        rows = [
+            {"date": (today - timedelta(days=days)).isoformat(), "close": 100, "volume": 10}
+            for days in (7400, 7310, 1, 0)
+        ]
+        snapshot_cache = MemoryCache()
+        with patch("app.tasks.cache", snapshot_cache), \
+                patch.object(snapshot_cache, "set", AsyncMock(wraps=snapshot_cache.set)) as cache_set, \
+                patch("app.tasks.get_stock_data", AsyncMock(return_value=rows)) as fetch:
+            first = await tasks.get_correlation_history()
+            second = await tasks.get_correlation_history()
+            self.assertIs(first, second)
+            self.assertEqual(fetch.await_count, len(tasks.CORRELATION_SYMBOLS))
+            self.assertEqual(cache_set.await_args.args[-1], 300)
+            self.assertEqual(set(first["history"]), set(tasks.CORRELATION_SYMBOLS))
+            self.assertEqual(first["errors"], {})
+            for symbol in tasks.CORRELATION_SYMBOLS:
+                fetch.assert_any_await(symbol, "max")
+                self.assertEqual(len(first["history"][symbol]), 3)
+                self.assertEqual(first["history"][symbol][0]["date"], rows[1]["date"])
+                self.assertEqual(set(first["history"][symbol][0]), {"date", "close"})
+
+    async def test_correlation_concurrent_queries_share_one_fetch(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date().isoformat()
+
+        async def fetch_rows(symbol, period):
+            started.set()
+            await release.wait()
+            return [{"date": today, "close": 100}]
+
+        with patch("app.tasks.cache", MemoryCache()), \
+                patch("app.tasks.get_stock_data", AsyncMock(side_effect=fetch_rows)) as fetch:
+            first = asyncio.create_task(tasks.get_correlation_history())
+            await started.wait()
+            second = asyncio.create_task(tasks.get_correlation_history())
+            release.set()
+            responses = await asyncio.gather(first, second)
+            self.assertEqual(responses[0], responses[1])
+            self.assertEqual(fetch.await_count, len(tasks.CORRELATION_SYMBOLS))
+
+    async def test_correlation_partial_failure_is_not_cached(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date().isoformat()
+
+        async def fetch_rows(symbol, period):
+            if symbol == "^IRX":
+                raise RuntimeError("temporarily unavailable")
+            return [{"date": today, "close": 100}]
+
+        snapshot_cache = MemoryCache()
+        with patch("app.tasks.cache", snapshot_cache), \
+                patch.object(snapshot_cache, "set", AsyncMock()) as cache_set, \
+                patch("app.tasks.get_stock_data", AsyncMock(side_effect=fetch_rows)):
+            result = await tasks.get_correlation_history()
+            self.assertEqual(len(result["history"]), len(tasks.CORRELATION_SYMBOLS) - 1)
+            self.assertEqual(result["errors"], {"^IRX": "temporarily unavailable"})
+            cache_set.assert_not_awaited()
+
     async def test_live_history_uses_two_second_cache(self):
-        for period in ("5d", "10y"):
+        for period in ("5d", "10y", "20y"):
             with self.subTest(period=period):
                 async with yahoo_response(yahoo_payload()):
                     with patch("app.tasks._is_live", return_value=True), \
@@ -132,6 +194,76 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("range", requests[0].url.params)
         self.assertEqual(requests[0].url.params["period1"], "0")
         self.assertEqual(requests[0].url.params["interval"], "1d")
+
+    async def test_twenty_year_history_uses_timestamps_and_clips_old_rows(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
+        end = datetime(today.year, today.month, today.day, 14, 30, tzinfo=timezone.utc)
+        payload = daily_payload(3)
+        payload["chart"]["result"][0]["timestamp"] = [
+            int((end - timedelta(days=days)).timestamp())
+            for days in (7321, 7320, 7319)
+        ]
+        async with yahoo_response(payload) as requests:
+            rows, _ = await _history("^NDX", "20y")
+
+        self.assertEqual([row["date"] for row in rows], [
+            (today - timedelta(days=7320)).isoformat(),
+            (today - timedelta(days=7319)).isoformat(),
+        ])
+        params = requests[0].url.params
+        self.assertNotIn("range", params)
+        self.assertEqual(int(params["period2"]) - int(params["period1"]), 7320 * 86400)
+        self.assertEqual(params["interval"], "1d")
+
+    async def test_long_history_fallback_is_not_limited_to_ten_years(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
+        stored = [
+            {"date": (today - timedelta(days=7300)).isoformat()},
+            {"date": today.isoformat()},
+        ]
+        for period in ("20y", "max"):
+            with self.subTest(period=period):
+                async with yahoo_response({}, status=503):
+                    with patch("app.tasks._is_live", return_value=True), \
+                            patch("app.tasks.load_rows", AsyncMock(return_value=stored)) as load_rows, \
+                            patch("app.tasks.load_latest", AsyncMock()) as load_latest:
+                        rows, _ = await _history("^NDX", period)
+                        self.assertEqual(rows, stored)
+                        load_rows.assert_awaited_once_with(
+                            "^NDX", start=tasks._period_start(period, today),
+                        )
+                        load_latest.assert_not_awaited()
+
+    async def test_max_history_does_not_treat_partial_database_as_complete(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
+        stored = [
+            {"date": (today - timedelta(days=days)).isoformat()}
+            for days in range(2600, -1, -1)
+        ]
+        full = [{"date": "2000-01-03"}, *stored]
+        async with yahoo_response({}):
+            with patch("app.tasks._is_live", return_value=False), \
+                    patch.dict(tasks._final_dates, {"^NDX": today.isoformat()}, clear=True), \
+                    patch("app.tasks.load_rows", AsyncMock(return_value=stored)), \
+                    patch("app.tasks._fetch_yahoo", AsyncMock(return_value=(full, {}))) as fetch:
+                rows, _ = await _history("^NDX", "max")
+                fetch.assert_awaited_once_with("^NDX", "max", "1d")
+                self.assertEqual(rows[0]["date"], "2000-01-03")
+
+    async def test_max_history_does_not_reuse_legacy_partial_cache(self):
+        stored = [{"date": "2016-01-04"}, {"date": "2026-11-04"}]
+        full = [{"date": "2000-01-03"}, *stored]
+
+        async def legacy_cache(key):
+            return stored if key == "kline:^NDX:max" else None
+
+        async with yahoo_response({}):
+            with patch.object(tasks.cache, "get", AsyncMock(side_effect=legacy_cache)), \
+                    patch("app.tasks._is_live", return_value=True), \
+                    patch("app.tasks._fetch_yahoo", AsyncMock(return_value=(full, {}))) as fetch:
+                rows, _ = await _history("^NDX", "max")
+                fetch.assert_awaited_once_with("^NDX", "max", "1d")
+                self.assertEqual(rows[0]["date"], "2000-01-03")
 
     async def test_latest_reports_yahoo_source_and_market_timestamp(self):
         async with yahoo_response(yahoo_payload()):

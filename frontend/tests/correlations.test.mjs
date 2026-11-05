@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { compileScript, parse } from "@vue/compiler-sfc";
+import { isReactive, markRaw, ref } from "vue";
 import {
   CORRELATION_ASSETS,
   CORRELATION_BASES,
@@ -7,6 +11,8 @@ import {
   assetCorrelation,
   correlationMatrix,
   correlationStart,
+  correlationStrength,
+  createCorrelationAnalysis,
   goldCorrelation,
   rankCorrelations,
 } from "../src/correlations.js";
@@ -17,14 +23,136 @@ const series = (
   dates = ["2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05"],
 ) => values.map((close, index) => ({ date: dates[index], close }));
 
-test("offers all requested assets and seven time windows", () => {
+test("labels correlation strength at the requested positive boundaries without rounding", () => {
+  for (const [value, label] of [
+    [0.001, "弱正相关"],
+    [0.299999, "弱正相关"],
+    [0.3, "中等正相关"],
+    [0.699999, "中等正相关"],
+    [0.7, "强正相关"],
+    [0.999999, "强正相关"],
+    [1, "完全正相关"],
+  ]) {
+    assert.equal(correlationStrength(value), label, String(value));
+  }
+});
+
+test("labels negative correlations symmetrically and keeps zero and unavailable values distinct", () => {
+  for (const [value, label] of [
+    [-0.001, "弱负相关"],
+    [-0.299999, "弱负相关"],
+    [-0.3, "中等负相关"],
+    [-0.699999, "中等负相关"],
+    [-0.7, "强负相关"],
+    [-0.999999, "强负相关"],
+    [-1, "完全负相关"],
+    [0, "无线性相关"],
+    [-0, "无线性相关"],
+  ]) {
+    assert.equal(correlationStrength(value), label, String(value));
+  }
+  for (const value of [
+    null,
+    undefined,
+    NaN,
+    Infinity,
+    -Infinity,
+    1.01,
+    -1.01,
+    "0.7",
+  ]) {
+    assert.equal(correlationStrength(value), "不可用");
+  }
+});
+
+test("offers all requested assets and eight time windows", () => {
   assert.deepEqual(
     CORRELATION_ASSETS.map((asset) => asset.symbol),
-    ["^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB"],
+    ["^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB", "BZ=F"],
   );
   assert.deepEqual(
     CORRELATION_PERIODS.map((period) => period.months),
-    [1, 3, 6, 12, 36, 60, 120],
+    [1, 3, 6, 12, 36, 60, 120, 240],
+  );
+  assert.equal(CORRELATION_PERIODS.at(-1).label, "20年");
+});
+
+function correlationView(fetchCorrelationHistory) {
+  const source = readFileSync(
+    new URL("../src/components/CorrelationView.vue", import.meta.url),
+    "utf8",
+  );
+  const { descriptor } = parse(source);
+  const script = compileScript(descriptor, { id: "correlation-range-test" });
+  const load = script.scriptSetupAst.find(
+    (node) => node.type === "FunctionDeclaration" && node.id.name === "load",
+  );
+  const state = {
+    CORRELATION_BASES,
+    markRaw,
+    requestId: 0,
+    loading: { value: false },
+    errors: { value: {} },
+    history: { value: {} },
+    asOf: { value: asOf },
+    updated: { value: "" },
+    fetchCorrelationHistory,
+  };
+  vm.createContext(state);
+  vm.runInContext(
+    descriptor.scriptSetup.content.slice(load.start, load.end),
+    state,
+  );
+  return state;
+}
+
+test("loads every asset with one compact snapshot without deep proxies", async () => {
+  let requests = 0;
+  const rows = series([100, 101, 103.02, 101.9898]);
+  const state = correlationView(async () => {
+    requests++;
+    return {
+      history: Object.fromEntries(
+        CORRELATION_BASES.map((asset) => [asset.symbol, rows]),
+      ),
+      errors: {},
+      timestamp: asOf.toISOString(),
+    };
+  });
+  await state.load();
+  assert.equal(requests, 1);
+  assert.equal(
+    Object.keys(state.history.value).length,
+    CORRELATION_BASES.length,
+  );
+  assert.equal(Object.keys(state.errors.value).length, 0);
+  assert.equal(state.loading.value, false);
+  assert.equal(isReactive(ref(state.history.value).value.GLD), false);
+  assert.equal(state.asOf.value.toISOString(), asOf.toISOString());
+});
+
+test("a failed snapshot clears loading and can be retried", async () => {
+  const state = correlationView(async () => {
+    throw new Error("network unavailable");
+  });
+  await state.load();
+  assert.equal(state.loading.value, false);
+  assert.equal(state.errors.value.GLD, "network unavailable");
+  state.fetchCorrelationHistory = async () => ({
+    history: Object.fromEntries(
+      CORRELATION_BASES.map((asset) => [
+        asset.symbol,
+        series([100, 101, 102, 103]),
+      ]),
+    ),
+    errors: {},
+    timestamp: asOf.toISOString(),
+  });
+  await state.load();
+  assert.equal(Object.keys(state.errors.value).length, 0);
+  assert.equal(
+    Object.keys(state.history.value).length,
+    CORRELATION_BASES.length,
   );
 });
 
@@ -35,10 +163,56 @@ test("uses the 13-week Treasury yield rather than long-duration bonds", () => {
   assert.ok(!CORRELATION_ASSETS.some((asset) => asset.symbol === "TLT"));
 });
 
-test("orders all six baselines as gold, S&P500, NAS100, BTC, short Treasury and DXY", () => {
+test("prepared analysis reuses each window and preserves every pair's results", () => {
+  const history = Object.fromEntries(
+    CORRELATION_BASES.map((asset, index) => [
+      asset.symbol,
+      asset.measure === "yield-change"
+        ? series([-0.01, 0, 0.02, 0.01])
+        : series([100, 101 + index, 103.02 - index, 101.9898 + index]),
+    ]),
+  );
+  const analysis = createCorrelationAnalysis(history, asOf);
+  for (const base of CORRELATION_BASES) {
+    for (const asset of CORRELATION_BASES) {
+      for (const period of CORRELATION_PERIODS) {
+        const result = analysis.compare(
+          base.symbol,
+          asset.symbol,
+          period.months,
+        );
+        assert.deepEqual(
+          result,
+          assetCorrelation(
+            history[base.symbol],
+            history[asset.symbol],
+            period.months,
+            asOf,
+            { xMeasure: base.measure, yMeasure: asset.measure },
+          ),
+        );
+        assert.equal(
+          analysis.compare(base.symbol, asset.symbol, period.months),
+          result,
+        );
+      }
+    }
+  }
+  assert.deepEqual(analysis.matrix(240), correlationMatrix(history, 240, asOf));
+});
+
+test("maps the BRN1! display symbol to Yahoo Brent futures, not WTI", () => {
+  const brent = CORRELATION_BASES.find((asset) => asset.short === "BRN1!");
+  assert.equal(brent.symbol, "BZ=F");
+  assert.equal(brent.label, "布伦特原油");
+  assert.equal(brent.measure ?? "return", "return");
+  assert.ok(!CORRELATION_ASSETS.some((asset) => asset.symbol === "CL=F"));
+});
+
+test("keeps existing baseline order and appends Brent futures", () => {
   assert.deepEqual(
     CORRELATION_BASES.map((asset) => asset.symbol),
-    ["GLD", "^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB"],
+    ["GLD", "^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB", "BZ=F"],
   );
 });
 
@@ -59,7 +233,7 @@ test("correlates any two assets with Treasury yield changes on either axis", () 
   );
 });
 
-test("builds a symmetric six-asset matrix with self-correlations and isolated errors", () => {
+test("builds a symmetric seven-asset matrix including Brent with self-correlations and isolated errors", () => {
   const history = Object.fromEntries(
     CORRELATION_BASES.map((asset) => [
       asset.symbol,
@@ -68,9 +242,9 @@ test("builds a symmetric six-asset matrix with self-correlations and isolated er
   );
   history["^IRX"] = series([-0.01, 0, 0.02, 0.01]);
   const rows = correlationMatrix(history, 1, asOf);
-  assert.equal(rows.length, 6);
+  assert.equal(rows.length, 7);
   rows.forEach((row, rowIndex) => {
-    assert.equal(row.cells.length, 6);
+    assert.equal(row.cells.length, 7);
     assert.ok(Math.abs(row.cells[rowIndex].coefficient - 1) < 1e-12);
     row.cells.forEach((cell, columnIndex) => {
       assert.equal(
@@ -86,6 +260,22 @@ test("builds a symmetric six-asset matrix with self-correlations and isolated er
   assert.ok(partial[4].cells.every((cell) => cell.error === "unavailable"));
   assert.ok(partial.every((row) => row.cells[4].error === "unavailable"));
   assert.equal(partial[0].cells[1].error, "");
+  const brentIndex = CORRELATION_BASES.findIndex(
+    (asset) => asset.symbol === "BZ=F",
+  );
+  assert.ok(
+    rows[brentIndex].cells.every((cell) => Number.isFinite(cell.coefficient)),
+  );
+  const failedBrent = correlationMatrix(history, 1, asOf, {
+    "BZ=F": "unavailable",
+  });
+  assert.ok(
+    failedBrent[brentIndex].cells.every((cell) => cell.error === "unavailable"),
+  );
+  assert.ok(
+    failedBrent.every((row) => row.cells[brentIndex].error === "unavailable"),
+  );
+  assert.equal(failedBrent[0].cells[1].error, "");
 });
 
 test("correlates Treasury yield changes in basis points including zero and negative yields", () => {
@@ -120,6 +310,33 @@ test("uses calendar months with month-end and leap-year clamping", () => {
     "2024-02-29",
   );
   assert.equal(correlationStart(120, asOf), "2016-03-31");
+  assert.equal(correlationStart(240, asOf), "2006-03-31");
+});
+
+test("twenty-year correlations include returns older than ten years", () => {
+  const dates = [
+    "2006-03-30",
+    "2006-03-31",
+    "2006-04-03",
+    "2006-04-04",
+    "2016-03-30",
+    "2016-03-31",
+    "2016-04-01",
+    "2016-04-04",
+    "2026-03-30",
+    "2026-03-31",
+  ];
+  const rows = series(
+    [100, 101, 103, 102, 110, 112, 111, 114, 120, 123],
+    dates,
+  );
+  const twentyYears = assetCorrelation(rows, rows, 240, asOf);
+  const tenYears = assetCorrelation(rows, rows, 120, asOf);
+  assert.equal(twentyYears.points[0].date, "2006-03-31");
+  assert.equal(twentyYears.start, "2006-03-30");
+  assert.equal(tenYears.points[0].date, "2016-03-31");
+  assert.ok(twentyYears.count > tenYears.count);
+  assert.ok(Math.abs(twentyYears.coefficient - 1) < 1e-12);
 });
 
 test("correlates returns, not price levels, including positive and negative one", () => {

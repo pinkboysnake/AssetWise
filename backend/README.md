@@ -86,6 +86,7 @@ python main.py
 
 - `GET /api/stocks/list` - 获取NAS100成份股列表
 - `GET /api/stocks/quotes` - 批量获取多只股票最新行情
+- `GET /api/stocks/correlations` - 批量获取7类资产的相关性历史快照，仅返回20年窗口所需的日期与收盘价（含窗口前参考日），缓存5分钟，并发查询共享取数；失败资产单独返回错误，部分失败结果不缓存
 - `GET /api/stocks/{symbol}` - 获取指定股票的历史数据
 - `POST /api/stocks/fetch` - 手动触发数据获取
 

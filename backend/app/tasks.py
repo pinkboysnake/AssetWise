@@ -18,6 +18,9 @@ KLINE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 SPARK_BATCH = 20  # Yahoo spark 单次最多 20 个标的
 LIVE_TTL = 2
+CORRELATION_SYMBOLS = ("GLD", "^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB", "BZ=F")
+CORRELATION_TTL = 300
+CORRELATION_CACHE_KEY = "correlation:history:20y:v1"
 # =X 外汇，=F 期货（如 CL=F WTI 原油）
 SYMBOL_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.-]{0,14}(?:=[XF])?")
 MAX_SYMBOL_LENGTH = 16  # 数据库 symbol 列长度
@@ -28,11 +31,12 @@ YIELD_INDICES = ("^IRX", "^FVX", "^TNX", "^TYX")
 PERIOD_DAYS = {
     "1d": 10, "5d": 20, "1mo": 31, "3mo": 93, "6mo": 186,
     "1y": 366, "2y": 732, "3y": 1096, "5y": 1830, "10y": 3660,
-    "ytd": 366, "max": 36500,
+    "20y": 7320, "ytd": 366, "max": 36500,
 }
 SHORT_PERIODS = {"1d", "5d", "1mo"}
 TINY_PERIODS = {"1d", "5d"}
 _client = None
+_correlation_pending = None
 # 标的 -> 非盘中抓取所确认的最新日期；盘中写入库的末行只是快照，不是收盘价
 _final_dates: dict[str, str] = {}
 
@@ -80,9 +84,15 @@ def _valid_symbol(symbol: str) -> bool:
 
 async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
     """从 Yahoo 拉取原始数据（不落库）"""
-    if period == "max":
+    if period in ("20y", "max"):
         # range=max 会被 Yahoo 降级为月线，改用起止时间获取完整日线
-        params = {"period1": 0, "period2": int(datetime.now(timezone.utc).timestamp()), "interval": interval}
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=PERIOD_DAYS[period])
+        params = {
+            "period1": 0 if period == "max" else int(start.timestamp()),
+            "period2": int(end.timestamp()),
+            "interval": interval,
+        }
     else:
         params = {"range": period, "interval": interval}
     response = await _client.get(
@@ -200,12 +210,10 @@ async def _history(symbol: str, period: str, interval: str = "1d"):
             if rows:
                 await cache.set(kline_key(symbol, period, interval), rows, ttl_short)
                 return rows, None
-    elif daily and not is_live:
+    elif daily and not is_live and period != "max":
         start = _period_start(period, today)
         db_rows = await load_rows(symbol, start=start)
         covered = db_rows and db_rows[0]["date"] <= start
-        if period == "max":
-            covered = bool(db_rows and len(db_rows) >= 1500)
         if (
             db_rows
             and db_rows[-1]["date"] >= stale_limit
@@ -223,7 +231,10 @@ async def _history(symbol: str, period: str, interval: str = "1d"):
             raise RuntimeError("Yahoo Finance 请求过于频繁（429），请稍后重试") from exc
         if not daily:
             raise RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试") from exc
-        fallback = await load_latest(symbol, 2600)
+        if period in ("20y", "max"):
+            fallback = await load_rows(symbol, start=_period_start(period, today))
+        else:
+            fallback = await load_latest(symbol, 2600)
         if fallback:
             fallback = _clip(fallback, period)
             if fallback:
@@ -264,6 +275,50 @@ async def get_latest_nas100_data():
 async def get_stock_data(symbol: str, period: str = "1mo", interval: str = "1d"):
     rows, _ = await _history(symbol, period, interval)
     return rows
+
+
+async def get_correlation_history():
+    global _correlation_pending
+    cached = await cache.get(CORRELATION_CACHE_KEY)
+    if cached:
+        return cached
+    if _correlation_pending is None or _correlation_pending.done():
+        _correlation_pending = asyncio.create_task(_load_correlation_history())
+    return await asyncio.shield(_correlation_pending)
+
+
+async def _load_correlation_history():
+    start = (
+        datetime.now(ZoneInfo("America/New_York")).date()
+        - timedelta(days=PERIOD_DAYS["20y"] + 7)
+    ).isoformat()
+    results = await asyncio.gather(
+        *(get_stock_data(symbol, "max") for symbol in CORRELATION_SYMBOLS),
+        return_exceptions=True,
+    )
+    history = {}
+    errors = {}
+    for symbol, result in zip(CORRELATION_SYMBOLS, results):
+        if isinstance(result, BaseException):
+            errors[symbol] = str(result) or "行情请求失败"
+            continue
+        rows = [
+            {"date": row["date"], "close": row["close"]}
+            for row in result if row["date"] >= start
+        ]
+        if rows:
+            history[symbol] = rows
+        else:
+            errors[symbol] = "暂无可用日线数据"
+    response = {
+        "status": "success",
+        "history": history,
+        "errors": errors,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if history and not errors:
+        await cache.set(CORRELATION_CACHE_KEY, response, CORRELATION_TTL)
+    return response
 
 
 async def _fetch_spark(symbols: list[str], period: str) -> dict[str, list[dict]]:

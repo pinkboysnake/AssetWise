@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query
 from datetime import datetime
-from app.tasks import get_quotes_batch, get_stock_data
+from app.tasks import get_correlation_history, get_quotes_batch, get_stock_data
 from app.config import settings
 from app.models import StocksResponse, DataResponse
 
@@ -51,10 +51,15 @@ async def get_stock_quotes(
     }
 
 
+@router.get("/correlations")
+async def get_correlations():
+    return await get_correlation_history()
+
+
 @router.get("/{symbol}", response_model=DataResponse)
 async def get_stock(
     symbol: str,
-    period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, ytd, max"),
+    period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, 20y, ytd, max"),
     interval: str = Query("1d", pattern="^(1d|1h)$", description="K线周期: 1d(日线) 或 1h(小时线)"),
 ):
     """

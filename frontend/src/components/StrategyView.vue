@@ -30,6 +30,7 @@ const WINDOW_DAYS = {
   "3y": 1096,
   "5y": 1830,
   "10y": 3660,
+  "20y": 7320,
 };
 const feeText = `${(FEE_RATE * 100).toFixed(1)}%`;
 

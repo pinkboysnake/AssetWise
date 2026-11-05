@@ -1,18 +1,18 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, markRaw, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   AlertCircle,
   LoaderCircle,
   RefreshCw,
   ScatterChart,
 } from "lucide-vue-next";
-import { fetchStockData } from "../api/stockService";
+import { fetchCorrelationHistory } from "../api/stockService";
 import {
   CORRELATION_BASES,
   CORRELATION_PERIODS,
   GOLD_SYMBOL,
-  assetCorrelation,
-  correlationMatrix,
+  createCorrelationAnalysis,
+  correlationStrength,
   rankCorrelations,
 } from "../correlations";
 
@@ -28,8 +28,11 @@ const asOf = ref(new Date());
 const updated = ref("");
 let requestId = 0;
 
+const analysis = computed(() =>
+  createCorrelationAnalysis(history.value, asOf.value),
+);
 const pairwise = computed(() =>
-  correlationMatrix(history.value, months.value, asOf.value, errors.value),
+  analysis.value.matrix(months.value, errors.value),
 );
 const selectedPeriod = computed(
   () =>
@@ -45,12 +48,10 @@ const matrix = computed(() =>
     windows: CORRELATION_PERIODS.map((period) => ({
       months: period.months,
       periodLabel: period.label,
-      ...assetCorrelation(
-        history.value[baselineSymbol.value] || [],
-        history.value[asset.symbol] || [],
+      ...analysis.value.compare(
+        baselineSymbol.value,
+        asset.symbol,
         period.months,
-        asOf.value,
-        { xMeasure: baseline.value.measure, yMeasure: asset.measure },
       ),
     })),
   })),
@@ -104,7 +105,7 @@ const tooltip = (asset, window) =>
   asset.error ||
   (window.coefficient === null
     ? window.reason
-    : `Pearson ${fixed(window.coefficient)} · ${window.count} 个样本 · ${window.start} 至 ${window.end}`);
+    : `Pearson ${fixed(window.coefficient)} · ${correlationStrength(window.coefficient)} · ${window.count} 个样本 · ${window.start} 至 ${window.end}`);
 
 async function load() {
   const current = ++requestId;
@@ -112,37 +113,38 @@ async function load() {
   errors.value = {};
   history.value = {};
   asOf.value = new Date();
-  const symbols = CORRELATION_BASES.map((asset) => asset.symbol);
-  const results = await Promise.allSettled(
-    symbols.map(async (symbol) => {
-      const response = await fetchStockData(symbol, "10y");
-      const rows = response.data?.data;
-      const isYield =
-        CORRELATION_BASES.find((asset) => asset.symbol === symbol)?.measure ===
-        "yield-change";
+  try {
+    const response = await fetchCorrelationHistory();
+    if (current !== requestId) return;
+    const nextHistory = {};
+    const nextErrors = {};
+    for (const asset of CORRELATION_BASES) {
+      const rows = response.history?.[asset.symbol];
       if (
-        !Array.isArray(rows) ||
-        !rows.some(
-          (row) => Number.isFinite(row.close) && (isYield || row.close > 0),
+        Array.isArray(rows) &&
+        rows.some(
+          (row) =>
+            Number.isFinite(row.close) &&
+            (asset.measure === "yield-change" || row.close > 0),
         )
-      ) {
-        throw new Error("暂无可用日线数据");
-      }
-      return rows;
-    }),
-  );
-  if (current !== requestId) return;
-  const nextHistory = {};
-  const nextErrors = {};
-  results.forEach((result, index) => {
-    if (result.status === "fulfilled")
-      nextHistory[symbols[index]] = result.value;
-    else nextErrors[symbols[index]] = result.reason?.message || "行情请求失败";
-  });
-  history.value = nextHistory;
-  errors.value = nextErrors;
-  updated.value = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  loading.value = false;
+      )
+        nextHistory[asset.symbol] = rows;
+      else
+        nextErrors[asset.symbol] =
+          response.errors?.[asset.symbol] || "暂无可用日线数据";
+    }
+    history.value = markRaw(nextHistory);
+    errors.value = nextErrors;
+    asOf.value = new Date(response.timestamp || Date.now());
+    updated.value = asOf.value.toLocaleTimeString("zh-CN", { hour12: false });
+  } catch (failure) {
+    if (current !== requestId) return;
+    errors.value = Object.fromEntries(
+      CORRELATION_BASES.map((asset) => [asset.symbol, failure.message]),
+    );
+  } finally {
+    if (current === requestId) loading.value = false;
+  }
 }
 
 onMounted(load);
@@ -219,6 +221,13 @@ onBeforeUnmount(() => {
       ></span>
     </div>
 
+    <div class="correlation-strength-guide" aria-label="Pearson 正相关强度划分">
+      <span><b>弱正相关</b><small>0 &lt; r &lt; 0.3</small></span>
+      <span><b>中等正相关</b><small>0.3 ≤ r &lt; 0.7</small></span>
+      <span><b>强正相关</b><small>0.7 ≤ r &lt; 1</small></span>
+      <span><b>完全正相关</b><small>r = 1</small></span>
+    </div>
+
     <div v-if="errors[baselineSymbol]" class="correlation-alert" role="alert">
       <AlertCircle :size="16" />{{ baseline.label }}数据获取失败：{{
         errors[baselineSymbol]
@@ -234,7 +243,9 @@ onBeforeUnmount(() => {
     <div class="correlation-matrix-scroll">
       <table class="correlation-matrix pairwise-matrix">
         <caption class="sr-only">
-          六类资产在{{
+          {{
+            CORRELATION_BASES.length
+          }}类资产在{{
             selectedPeriod
           }}的两两相关系数
         </caption>
@@ -300,7 +311,9 @@ onBeforeUnmount(() => {
         <caption class="sr-only">
           {{
             baseline.label
-          }}与各资产在七个时间范围的相关系数
+          }}与各资产在{{
+            CORRELATION_PERIODS.length
+          }}个时间范围的相关系数
         </caption>
         <thead>
           <tr>
@@ -350,7 +363,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="loading" class="correlation-loading" role="status">
-      <LoaderCircle :size="17" class="spinning" />正在获取六个标的的历史日线
+      <LoaderCircle :size="17" class="spinning" />正在获取{{
+        CORRELATION_BASES.length
+      }}个标的的历史日线
     </div>
 
     <div class="correlation-plots">
@@ -380,6 +395,18 @@ onBeforeUnmount(() => {
             ><strong>{{
               loading || asset.error ? "--" : fixed(asset.coefficient)
             }}</strong>
+            <span
+              class="correlation-strength"
+              :class="{
+                positive: !loading && !asset.error && asset.coefficient > 0,
+                negative: !loading && !asset.error && asset.coefficient < 0,
+              }"
+              >{{
+                loading || asset.error
+                  ? ""
+                  : correlationStrength(asset.coefficient)
+              }}</span
+            >
           </div>
         </header>
         <div class="scatter-frame">
@@ -493,12 +520,52 @@ onBeforeUnmount(() => {
     </div>
     <footer class="correlation-source">
       数据源 Yahoo Finance · 黄金与价格资产：日收益率 ·
-      美债：^IRX，13周（约3个月）收益率日变动（bp） · 美元：DXY 指数
+      美债：^IRX，13周（约3个月）收益率日变动（bp） · 美元：DXY 指数 ·
+      布伦特：BRN1! 使用 BZ=F 作为参考，交易所及连续合约换月口径可能不同
     </footer>
   </section>
 </template>
 
 <style scoped>
+.correlation-strength-guide {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 0 0 16px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.correlation-strength-guide > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.correlation-strength-guide b {
+  color: var(--text);
+  font-weight: 400;
+}
+.correlation-strength-guide small {
+  font:
+    10px "IBM Plex Mono",
+    monospace;
+}
+.plot-coefficient .correlation-strength {
+  display: block;
+  min-height: 16px;
+  margin-top: 4px;
+  color: var(--muted);
+  font:
+    11px "IBM Plex Sans",
+    "Noto Sans SC",
+    sans-serif;
+  white-space: nowrap;
+}
+.plot-coefficient .correlation-strength.positive {
+  color: var(--green);
+}
+.plot-coefficient .correlation-strength.negative {
+  color: var(--red);
+}
 .correlation-page {
   flex: 1;
   min-height: 0;

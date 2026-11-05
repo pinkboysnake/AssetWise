@@ -73,7 +73,7 @@ function colors() {
       borderColor: palette.border,
       rightOffset: 6,
       barSpacing: 9,
-      minBarSpacing: 2,
+      minBarSpacing: 0.01,
     },
     crosshair: {
       mode: CrosshairMode.Normal,
