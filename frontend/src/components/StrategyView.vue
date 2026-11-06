@@ -69,9 +69,13 @@ const referenceMissing = computed(() =>
 );
 
 const strategyGroup = ref("");
-const groupOptions = computed(() => [
-  ...new Set(strategies.value.map((item) => item.group)),
-]);
+const groupOptions = computed(() => {
+  const counts = new Map();
+  for (const item of strategies.value) {
+    counts.set(item.group, (counts.get(item.group) || 0) + 1);
+  }
+  return Array.from(counts, ([name, count]) => ({ name, count }));
+});
 // 按年化收益排序：定投与本金类口径统一；不足 3 个月无法年化的排在后面
 const ranked = computed(() =>
   strategies.value
@@ -127,14 +131,23 @@ async function save() {
         class="strategy-filter"
         aria-label="策略类型"
       >
-        <option value="">全部类型</option>
-        <option v-for="group in groupOptions" :key="group" :value="group">
-          {{ group }}
+        <option value="">全部类型 ({{ strategies.length }})</option>
+        <option
+          v-for="group in groupOptions"
+          :key="group.name"
+          :value="group.name"
+        >
+          {{ group.name }} ({{ group.count }})
         </option>
       </select>
       <span
-        >基于 {{ rows.length }} 个交易日 · {{ intervalName }} · 按年化收益排序 ·
-        仅用于研究，非投资建议</span
+        ><span class="strategy-count" role="status"
+          >共 {{ strategies.length }} 个策略<template v-if="strategyGroup">
+            · 当前显示 {{ ranked.length }} 个</template
+          ></span
+        >
+        · 基于 {{ rows.length }} 个交易日 · {{ intervalName }} · 按年化收益排序
+        · 仅用于研究，非投资建议</span
       >
       <span
         v-if="saveState.text"
