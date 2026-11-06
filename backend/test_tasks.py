@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app import tasks
-from app.cache import MemoryCache
+from app.cache import MemoryCache, RedisCache
 from app.tasks import _history, _valid_symbol, get_latest_nas100_data
 
 
@@ -81,12 +81,15 @@ async def yahoo_response(payload, status=200):
 
     def respond(request):
         requests.append(request)
+        if callable(payload):
+            return payload(request)
         return httpx.Response(status, json=payload)
 
     client_factory = partial(httpx.AsyncClient, transport=httpx.MockTransport(respond))
     # 隔离 Redis 与数据库：缓存恒未命中、数据库为空
     with patch("app.tasks.httpx.AsyncClient", client_factory), \
             patch("app.tasks.cache", NullCache()), \
+            patch("app.tasks._expected_data_date", return_value=None), \
             patch("app.tasks.load_rows", AsyncMock(return_value=[])), \
             patch("app.tasks.load_latest", AsyncMock(return_value=[])), \
             patch("app.tasks.upsert_rows", AsyncMock()):
@@ -167,12 +170,306 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
                         await _history("^NDX", period)
                         self.assertEqual(cache_set.await_args.args[-1], 2)
 
-    async def test_closed_market_keeps_normal_cache(self):
+    async def test_closed_market_cache_is_bounded_to_one_minute(self):
         async with yahoo_response(yahoo_payload()):
             with patch("app.tasks._is_live", return_value=False), \
                     patch.object(tasks.cache, "set", AsyncMock()) as cache_set:
                 await _history("^NDX", "5d")
-                self.assertEqual(cache_set.await_args.args[-1], tasks.settings.redis_ttl_short)
+                self.assertEqual(cache_set.await_args.args[-1], 60)
+
+    def test_calendar_handles_holidays_early_closes_and_feed_delay(self):
+        for moment, expected in (
+            ("2026-11-06T12:35:00+00:00", "2026-11-05"),
+            ("2026-11-06T14:40:00+00:00", "2026-11-05"),
+            ("2026-11-06T15:00:00+00:00", "2026-11-06"),
+            ("2026-11-26T17:00:00+00:00", "2026-11-25"),
+            ("2026-11-28T17:00:00+00:00", "2026-11-27"),
+        ):
+            with self.subTest(moment=moment):
+                self.assertEqual(tasks._expected_data_date("^NDX", datetime.fromisoformat(moment)), expected)
+        self.assertTrue(tasks._market_open(datetime.fromisoformat("2026-11-27T18:10:00+00:00")))
+        self.assertFalse(tasks._market_open(datetime.fromisoformat("2026-11-27T18:21:00+00:00")))
+        self.assertFalse(tasks._market_open(datetime.fromisoformat("2026-11-26T17:00:00+00:00")))
+        self.assertIsNone(tasks._expected_data_date("^N225"))
+
+    async def test_cache_retains_provider_market_timestamp(self):
+        async with yahoo_response(yahoo_payload()) as requests:
+            with patch("app.tasks.cache", MemoryCache()), \
+                    patch("app.tasks._is_live", return_value=False):
+                first = await _history("^NDX", "5d")
+                second = await _history("^NDX", "5d")
+        self.assertEqual(first, second)
+        self.assertEqual(second[1]["regularMarketTime"], 1717507800)
+        self.assertEqual(len(requests), 1)
+
+    async def test_opening_market_revalidates_closed_market_cache(self):
+        stored = [{"date": "2026-11-04", "close": 28437.17}]
+        fresh = [{"date": "2026-11-05", "close": 26629.81}]
+        entry = tasks._market_cache_entry(stored, {}, False)
+        async with yahoo_response({}):
+            with patch.object(tasks.cache, "get", AsyncMock(return_value=entry)), \
+                    patch("app.tasks._is_live", return_value=True), \
+                    patch("app.tasks._fetch_yahoo", AsyncMock(return_value=(fresh, {}))) as fetch:
+                rows, _ = await _history("^NDX", "5d")
+        self.assertEqual(rows, fresh)
+        fetch.assert_awaited_once()
+
+    async def test_long_range_cache_cannot_keep_old_quotes_for_hours(self):
+        stored = [{"date": "2026-11-04", "close": 28437.17}]
+        fresh = [{"date": "2026-11-05", "close": 26629.81}]
+        entry = tasks._market_cache_entry(stored, {}, False)
+        entry["fetched_at"] -= 61
+        async with yahoo_response({}):
+            with patch.object(tasks.cache, "get", AsyncMock(return_value=entry)), \
+                    patch("app.tasks._is_live", return_value=False), \
+                    patch("app.tasks._fetch_yahoo", AsyncMock(return_value=(fresh, {}))) as fetch:
+                rows, _ = await _history("^NDX", "20y")
+        self.assertEqual(rows, fresh)
+        fetch.assert_awaited_once()
+
+    async def test_history_revalidates_legacy_cache_without_timestamp(self):
+        stored = [{"date": "2026-11-04", "close": 28437.17}]
+        fresh = [{"date": "2026-11-05", "close": 26629.81}]
+        async with yahoo_response({}):
+            with patch.object(tasks.cache, "get", AsyncMock(return_value=stored)), \
+                    patch("app.tasks._is_live", return_value=True), \
+                    patch("app.tasks._fetch_yahoo", AsyncMock(return_value=(fresh, {}))) as fetch:
+                rows, _ = await _history("^NDX", "5d")
+
+        fetch.assert_awaited_once_with("^NDX", "5d", "1d")
+        self.assertEqual(rows, fresh)
+
+    async def test_primary_failure_uses_same_symbol_on_backup_host(self):
+        def response(request):
+            if request.url.host == "query1.finance.yahoo.com":
+                return httpx.Response(503, json={})
+            return httpx.Response(200, json=yahoo_payload())
+
+        async with yahoo_response(response) as requests:
+            rows, _ = await _history("^NDX", "5d")
+        self.assertEqual(rows[-1]["close"], 109)
+        self.assertEqual([request.url.host for request in requests], ["query1.finance.yahoo.com", "query2.finance.yahoo.com"])
+        self.assertEqual(requests[0].url.path, requests[1].url.path)
+
+    async def test_concurrent_history_requests_share_one_provider_fetch(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fetch_rows(*args):
+            started.set()
+            await release.wait()
+            return [{"date": "2026-11-05", "close": 26629.81}], {}
+
+        async with yahoo_response({}):
+            with patch("app.tasks._fetch_yahoo", AsyncMock(side_effect=fetch_rows)) as fetch:
+                first = asyncio.create_task(_history("^NDX", "5d"))
+                await started.wait()
+                second = asyncio.create_task(_history("^NDX", "5d"))
+                release.set()
+                responses = await asyncio.gather(first, second)
+        self.assertEqual(responses[0], responses[1])
+        self.assertEqual(fetch.await_count, 1)
+
+    async def test_failed_provider_is_not_hammered_on_each_poll(self):
+        stored = [{"date": "2026-11-04", "close": 28437.17}]
+        async with yahoo_response({}, status=503) as requests:
+            with patch("app.tasks.load_latest", AsyncMock(return_value=stored)):
+                first = await _history("^NDX", "5d")
+                second = await _history("^NDX", "5d")
+        self.assertEqual(first[0], second[0])
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(second[1]["database_fallback"])
+        self.assertGreater(second[1]["retry_after"], 0)
+
+    async def test_force_refresh_bypasses_healthy_cache(self):
+        async with yahoo_response(yahoo_payload()) as requests:
+            with patch("app.tasks.cache", MemoryCache()), \
+                    patch("app.tasks._is_live", return_value=False):
+                await _history("^NDX", "5d")
+                await _history("^NDX", "5d", force_refresh=True)
+        self.assertEqual(len(requests), 2)
+
+    async def test_database_write_failure_does_not_discard_fresh_quote(self):
+        async with yahoo_response(yahoo_payload()):
+            with patch("app.tasks.upsert_rows", AsyncMock(side_effect=RuntimeError("database unavailable"))):
+                rows, metadata = await _history("^NDX", "5d")
+        self.assertEqual(rows[-1]["close"], 109)
+        self.assertIn("persistence_warning", metadata)
+
+    async def test_rate_limit_honors_retry_after_without_switching_hosts(self):
+        def response(request):
+            return httpx.Response(429, json={}, headers={"Retry-After": "120"})
+
+        async with yahoo_response(response) as requests:
+            with self.assertRaisesRegex(RuntimeError, "429"):
+                await _history("^NDX", "5d")
+            with self.assertRaisesRegex(RuntimeError, "429"):
+                await _history("AAPL", "5d")
+            self.assertGreater(tasks._provider_retry_at - tasks.monotonic(), 110)
+        self.assertEqual(len(requests), 1)
+
+    async def test_successful_but_stale_provider_response_is_not_cached_or_written(self):
+        stored = [{"date": "2024-06-05", "close": 200}]
+        async with yahoo_response(yahoo_payload()) as requests:
+            with patch("app.tasks._expected_data_date", return_value="2024-06-05"), \
+                    patch("app.tasks._market_open", return_value=False), \
+                    patch("app.tasks.load_latest", AsyncMock(return_value=stored)), \
+                    patch("app.tasks.upsert_rows", AsyncMock()) as write, \
+                    patch.object(tasks.cache, "set", AsyncMock()) as cache_set:
+                snapshot = await tasks.get_stock_snapshot("^NDX", "5d")
+        self.assertEqual(snapshot["data_date"], "2024-06-05")
+        self.assertTrue(snapshot["is_fallback"])
+        self.assertTrue(snapshot["is_stale"])
+        self.assertEqual(snapshot["expected_date"], "2024-06-05")
+        self.assertEqual(len(requests), 2)
+        write.assert_not_awaited()
+        cache_set.assert_not_awaited()
+
+    async def test_stale_primary_response_is_replaced_by_fresh_backup(self):
+        fresh = yahoo_payload()
+        instrument = fresh["chart"]["result"][0]
+        instrument["timestamp"] = [value + 86400 for value in instrument["timestamp"]]
+        instrument["meta"]["regularMarketTime"] += 86400
+
+        def response(request):
+            return httpx.Response(200, json=yahoo_payload() if request.url.host.startswith("query1") else fresh)
+
+        async with yahoo_response(response) as requests:
+            with patch("app.tasks._expected_data_date", return_value="2024-06-05"), \
+                    patch("app.tasks._market_open", return_value=False):
+                snapshot = await tasks.get_stock_snapshot("^NDX", "5d")
+        self.assertEqual(snapshot["data_date"], "2024-06-05")
+        self.assertFalse(snapshot["is_stale"])
+        self.assertIsNone(snapshot["warning"])
+        self.assertEqual(len(requests), 2)
+
+    async def test_late_old_response_cannot_overwrite_known_newer_bar(self):
+        fresh = [{"date": "2026-11-05", "close": 200}]
+        old = [{"date": "2026-11-05", "close": 100}]
+        async with yahoo_response({}):
+            with patch("app.tasks._fetch_yahoo", AsyncMock(side_effect=[
+                (fresh, {"regularMarketTime": 200}),
+                (old, {"regularMarketTime": 100}),
+                (old, {"regularMarketTime": 100}),
+            ])), patch("app.tasks.upsert_rows", AsyncMock()) as write:
+                await _history("^NDX", "5d")
+                rows, metadata = await _history("^NDX", "5d", force_refresh=True)
+        self.assertEqual(rows[-1]["close"], 200)
+        self.assertTrue(metadata["last_success_fallback"])
+        self.assertEqual(write.await_count, 1)
+
+    async def test_no_database_still_exposes_stale_provider_data_with_warning(self):
+        async with yahoo_response(yahoo_payload()):
+            with patch("app.tasks._expected_data_date", return_value="2024-06-05"), \
+                    patch("app.tasks._market_open", return_value=False):
+                snapshot = await tasks.get_stock_snapshot("^NDX", "5d")
+        self.assertEqual(snapshot["data_date"], "2024-06-04")
+        self.assertTrue(snapshot["is_stale"])
+        self.assertIn("2024-06-05", snapshot["warning"])
+
+    def test_intraday_freshness_checks_quote_time_not_request_time(self):
+        rows = [{"date": "2026-11-06", "close": 100}]
+        now = datetime.fromisoformat("2026-11-06T17:00:00+00:00")
+        market_time = int((now - timedelta(minutes=25)).timestamp())
+        self.assertIsNotNone(tasks._freshness_warning("^NDX", rows, {"regularMarketTime": market_time}, now))
+        self.assertIsNone(tasks._freshness_warning("^NDX", rows, {"regularMarketTime": int(now.timestamp())}, now))
+
+    def test_database_warning_does_not_hide_a_stale_quote(self):
+        with patch("app.tasks._expected_data_date", return_value="2026-11-05"):
+            status = tasks._data_status(
+                [{"date": "2026-11-04", "close": 100}],
+                {"persistence_warning": "database unavailable"},
+                "^NDX",
+            )
+        self.assertTrue(status["is_stale"])
+        self.assertIn("2026-11-05", status["warning"])
+
+    async def test_quote_cache_preserves_freshness_and_ignores_legacy_arrays(self):
+        rows = [{"date": "2026-11-05", "close": 100}]
+        metadata = {"regularMarketTime": 1793908800}
+        async with yahoo_response({}):
+            with patch("app.tasks.cache", MemoryCache()), \
+                    patch("app.tasks._is_live", return_value=False), \
+                    patch("app.tasks._fetch_spark", AsyncMock(return_value={"^NDX": (rows, metadata)})) as fetch:
+                await tasks.cache.set(tasks.quote_key("^NDX", "5d"), rows, 300)
+                first = await tasks.get_quotes_batch(["^NDX"])
+                second = await tasks.get_quotes_batch(["^NDX"])
+        self.assertEqual(first, second)
+        self.assertEqual(fetch.await_count, 1)
+        self.assertEqual(second["^NDX"][-1]["source"], "Yahoo Finance")
+        self.assertIsNotNone(second["^NDX"][-1]["market_time"])
+
+    async def test_redis_reads_have_a_timeout(self):
+        client = AsyncMock()
+        with patch("redis.asyncio.from_url", return_value=client) as factory:
+            store = RedisCache("redis://localhost:6380")
+            await store.connect()
+        self.assertEqual(factory.call_args.kwargs["socket_timeout"], 1)
+        self.assertFalse(factory.call_args.kwargs["retry_on_timeout"])
+
+    async def test_force_refresh_route_disables_http_cache_and_forwards_flag(self):
+        from main import app
+        from app.security import create_access_token
+
+        snapshot = {"data": [{"date": "2026-11-05", "close": 26629.81}], "warning": None}
+        with patch("app.routers.stocks.get_stock_snapshot", AsyncMock(return_value=snapshot)) as fetch:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get(
+                    "/api/stocks/%5ENDX?period=5d&refresh=true",
+                    headers={"Authorization": "Bearer " + create_access_token("market-test")},
+                )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        fetch.assert_awaited_once_with("^NDX", "5d", "1d", force_refresh=True)
+
+    async def test_nas100_watchdog_is_registered_without_browser(self):
+        import main
+
+        with patch.object(main, "scheduler") as scheduler, \
+                patch("app.database.init_db", AsyncMock()), \
+                patch("app.database.close_db", AsyncMock()), \
+                patch("app.database.ensure_default_user", AsyncMock()), \
+                patch("app.cache.cache.connect", AsyncMock()), \
+                patch("app.cache.cache.close", AsyncMock()), \
+                patch("app.tasks.init_http"), \
+                patch("app.tasks.close_http", AsyncMock()):
+            async with main.lifespan(main.app):
+                pass
+        jobs = [call for call in scheduler.add_job.call_args_list if call.kwargs.get("id") == "nas100-freshness"]
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].kwargs["seconds"], 60)
+        self.assertEqual(jobs[0].kwargs["max_instances"], 1)
+        self.assertTrue(jobs[0].kwargs["coalesce"])
+
+    async def test_nas100_watchdog_forces_revalidation_and_handles_failure(self):
+        snapshot = {"warning": None, "data_date": "2026-11-05"}
+        with patch("app.tasks.get_stock_snapshot", AsyncMock(return_value=snapshot)) as fetch:
+            self.assertEqual(await tasks.refresh_nas100_snapshot(), snapshot)
+        fetch.assert_awaited_once_with(tasks.settings.nas100_symbol, "5d", force_refresh=True)
+        with patch("app.tasks.get_stock_snapshot", AsyncMock(side_effect=RuntimeError("temporarily unavailable"))):
+            self.assertIsNone(await tasks.refresh_nas100_snapshot())
+
+    async def test_closed_market_rechecks_prior_day_database_data(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
+        stored = [
+            {"date": (today - timedelta(days=days)).isoformat(), "close": 28437.17}
+            for days in (40, 5, 4, 3, 2)
+        ]
+        fresh = [*stored[1:], {
+            "date": (today - timedelta(days=1)).isoformat(), "close": 26629.81,
+        }]
+        for period in ("5d", "1mo"):
+            with self.subTest(period=period):
+                with patch("app.tasks.cache", NullCache()), \
+                        patch("app.tasks._is_live", return_value=False), \
+                        patch("app.tasks._expected_data_date", return_value=fresh[-1]["date"]), \
+                        patch("app.tasks.load_latest", AsyncMock(return_value=stored)), \
+                        patch("app.tasks.load_rows", AsyncMock(return_value=stored)), \
+                        patch("app.tasks._fetch_yahoo", AsyncMock(return_value=(fresh, {}))) as fetch, \
+                        patch("app.tasks.upsert_rows", AsyncMock()):
+                    rows, _ = await _history("^NDX", period)
+                    fetch.assert_awaited_once_with("^NDX", period, "1d")
+                    self.assertEqual(rows[-1], fresh[-1])
 
     async def test_history_parses_yahoo_ohlcv_and_market_dates(self):
         async with yahoo_response(yahoo_payload()) as requests:
@@ -243,7 +540,6 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         full = [{"date": "2000-01-03"}, *stored]
         async with yahoo_response({}):
             with patch("app.tasks._is_live", return_value=False), \
-                    patch.dict(tasks._final_dates, {"^NDX": today.isoformat()}, clear=True), \
                     patch("app.tasks.load_rows", AsyncMock(return_value=stored)), \
                     patch("app.tasks._fetch_yahoo", AsyncMock(return_value=(full, {}))) as fetch:
                 rows, _ = await _history("^NDX", "max")
@@ -274,6 +570,33 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(latest["price"], 109.0)
         self.assertEqual(latest["interval"], "1d")
         self.assertEqual(latest["market_time"], "2024-06-04T13:30:00+00:00")
+
+    async def test_stock_snapshot_identifies_database_fallback(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
+        stored = [{
+            "date": (today - timedelta(days=2)).isoformat(), "close": 28437.17,
+        }]
+        async with yahoo_response({}, status=503):
+            with patch("app.tasks._is_live", return_value=True), \
+                    patch("app.tasks.load_latest", AsyncMock(return_value=stored)):
+                snapshot = await tasks.get_stock_snapshot("^NDX", "5d")
+
+        self.assertEqual(snapshot["data"], stored)
+        self.assertEqual(snapshot["data_date"], stored[-1]["date"])
+        self.assertEqual(snapshot["source"], "Database cache")
+        self.assertTrue(snapshot["is_fallback"])
+        self.assertIn(stored[-1]["date"], snapshot["warning"])
+        self.assertIsNone(snapshot["market_time"])
+
+    async def test_stock_snapshot_reports_provider_provenance(self):
+        async with yahoo_response(yahoo_payload()):
+            snapshot = await tasks.get_stock_snapshot("^NDX", "5d")
+
+        self.assertEqual(snapshot["data_date"], "2024-06-04")
+        self.assertEqual(snapshot["source"], "Yahoo Finance")
+        self.assertFalse(snapshot["is_fallback"])
+        self.assertIsNone(snapshot["warning"])
+        self.assertEqual(snapshot["market_time"], "2024-06-04T13:30:00+00:00")
 
     async def test_rate_limit_is_explicit_without_provider_fallback(self):
         async with yahoo_response({}, status=429) as requests:

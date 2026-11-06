@@ -10,7 +10,16 @@ const source = readFileSync(
 );
 const { descriptor } = parse(source);
 const script = compileScript(descriptor, { id: "market-refresh-test" });
-const names = new Set(["load", "storeQuote", "refreshLive", "refreshQuotes"]);
+const names = new Set([
+  "load",
+  "storeQuote",
+  "mergeRows",
+  "recordRefreshFailure",
+  "refreshLive",
+  "refreshQuotes",
+  "refreshVisible",
+  "markOffline",
+]);
 const functions = script.scriptSetupAst
   .filter(
     (node) => node.type === "FunctionDeclaration" && names.has(node.id.name),
@@ -33,12 +42,23 @@ function workspace(overrides = {}) {
     error: { value: "" },
     hovered: { value: null },
     updatedAt: { value: "" },
+    connected: { value: true },
+    dataSource: { value: "Yahoo Finance" },
+    dataWarning: { value: "" },
+    dataMarketTime: { value: "" },
     strategySymbol: "^NDX",
+    strategyRows: { value: [] },
     requestId: 0,
     disposed: false,
     liveRefreshing: false,
     quotesRefreshing: false,
+    lastVerifiedAt: 0,
+    consecutiveFailures: 0,
+    nextLiveRefreshAt: 0,
+    LIVE_REFRESH_MS: 3000,
+    MAX_CHECK_AGE_MS: 90000,
     document: { hidden: false },
+    navigator: { onLine: true },
     marketOpen: () => true,
     fetchStockQuotes: async () => ({ quotes: {} }),
     fetchStockData: async () => ({
@@ -235,6 +255,199 @@ test("slow chart requests do not overlap", async () => {
   release({ data: { data: [] } });
   await pending;
   assert.equal(state.liveRefreshing, false);
+});
+
+test("closed markets still refresh newly available closing data", async () => {
+  const state = workspace({ marketOpen: () => false });
+  await state.refreshLive();
+  assert.equal(state.rows.value.at(-1).date, "2026-11-02");
+  assert.equal(state.quotes.value["^NDX"].close, 105);
+});
+
+test("database fallback warning clears when provider data recovers", async () => {
+  const state = workspace();
+  const fetchData = state.fetchStockData;
+  const warning = "行情源暂不可用，显示本地历史数据（截至 2026-10-30）";
+  state.fetchStockData = async () => {
+    const response = await fetchData();
+    response.data.source = "Database cache";
+    response.data.warning = warning;
+    return response;
+  };
+  await state.load(true);
+  assert.equal(state.dataSource.value, "Database cache");
+  assert.equal(state.dataWarning.value, warning);
+
+  state.fetchStockData = fetchData;
+  await state.load(true);
+  assert.equal(state.dataSource.value, "Yahoo Finance");
+  assert.equal(state.dataWarning.value, "");
+});
+
+test("failed background refresh preserves the chart and shows a warning", async () => {
+  const state = workspace({
+    fetchStockData: async () => {
+      throw new Error("行情请求失败");
+    },
+  });
+  const previous = state.rows.value;
+  await state.load(true);
+  assert.equal(state.rows.value, previous);
+  assert.equal(state.dataWarning.value, "行情请求失败");
+  assert.equal(state.error.value, "");
+});
+
+test("manual refresh bypasses cache without clearing existing chart history", async () => {
+  const state = workspace();
+  const fetchData = state.fetchStockData;
+  state.fetchStockData = async (symbol, period, interval, options) => {
+    assert.equal(symbol, "^NDX");
+    assert.equal(period, "5d");
+    assert.equal(interval, "1d");
+    assert.equal(options.forceRefresh, true);
+    return fetchData();
+  };
+  await state.load(false, true);
+  assert.deepEqual(
+    Array.from(state.rows.value, (row) => row.close),
+    [90, 101, 105],
+  );
+});
+
+test("old successful responses cannot roll the chart back", async () => {
+  const state = workspace({
+    rows: { value: [bar("2026-11-05", 200)] },
+    fetchStockData: async () => ({ data: { data: [bar("2026-11-04", 100)] } }),
+  });
+  const previous = state.rows.value;
+  await state.load(true);
+  assert.equal(state.rows.value, previous);
+  assert.match(state.dataWarning.value, /较旧/);
+});
+
+test("same-day responses are ordered by market time, not request time or price", async () => {
+  const state = workspace({
+    rows: { value: [bar("2026-11-05", 200)] },
+    dataMarketTime: { value: "2026-11-05T20:00:00Z" },
+    fetchStockData: async () => ({
+      data: {
+        data: [bar("2026-11-05", 100)],
+        market_time: "2026-11-05T19:00:00Z",
+      },
+    }),
+  });
+  await state.load(true);
+  assert.equal(state.rows.value.at(-1).close, 200);
+  state.fetchStockData = async () => ({
+    data: {
+      data: [bar("2026-11-05", 100)],
+      market_time: "2026-11-05T21:00:00Z",
+    },
+    timestamp: "2026-11-05T21:01:00Z",
+  });
+  await state.load(true);
+  assert.equal(state.rows.value.at(-1).close, 100);
+});
+
+test("background failures back off and recovery clears the warning", async () => {
+  let requests = 0;
+  const state = workspace({
+    fetchStockData: async () => {
+      requests++;
+      throw new Error("provider unavailable");
+    },
+  });
+  await state.refreshLive();
+  await state.refreshLive();
+  assert.equal(requests, 1);
+  assert.ok(state.nextLiveRefreshAt > Date.now());
+  state.fetchStockData = async (_symbol, _period, _interval, options) => {
+    assert.equal(options.forceRefresh, true);
+    return {
+      data: { data: [bar("2026-11-05", 200)] },
+      timestamp: "2026-11-05T21:00:00Z",
+    };
+  };
+  state.nextLiveRefreshAt = 0;
+  await state.refreshLive();
+  assert.equal(state.dataWarning.value, "");
+  assert.equal(state.consecutiveFailures, 0);
+});
+
+test("successful background recovery clears an initial load error", async () => {
+  const state = workspace({
+    rows: { value: [] },
+    error: { value: "initial request failed" },
+  });
+  await state.load(true);
+  assert.equal(state.error.value, "");
+  assert.ok(state.rows.value.length > 0);
+});
+
+test("a new foreground selection does not inherit the previous symbol's retry delay", async () => {
+  const state = workspace({
+    nextLiveRefreshAt: Date.now() + 60000,
+    consecutiveFailures: 5,
+  });
+  await state.load();
+  assert.equal(state.nextLiveRefreshAt, 0);
+  assert.equal(state.consecutiveFailures, 0);
+});
+
+test("stale verification timestamps are not refreshed by a new response timestamp", async () => {
+  const state = workspace({
+    fetchStockData: async () => ({
+      data: {
+        data: [bar("2026-11-05", 200)],
+        checked_at: new Date(Date.now() - 120000).toISOString(),
+      },
+      timestamp: new Date().toISOString(),
+    }),
+  });
+  await state.load(true);
+  assert.match(state.dataWarning.value, /90秒/);
+  assert.equal(state.lastVerifiedAt, 0);
+});
+
+test("offline pages do not request data and resume immediately when visible online", async () => {
+  const state = workspace({ navigator: { onLine: false } });
+  let requests = 0;
+  const fetchData = state.fetchStockData;
+  state.fetchStockData = async (...args) => {
+    requests++;
+    return fetchData(...args);
+  };
+  await state.refreshLive();
+  assert.equal(requests, 0);
+  assert.match(state.dataWarning.value, /网络已断开/);
+  state.navigator.onLine = true;
+  state.nextLiveRefreshAt = Date.now() + 60000;
+  state.refreshVisible();
+  await new Promise(setImmediate);
+  assert.equal(requests, 1);
+  assert.equal(state.dataWarning.value, "");
+});
+
+test("sidebar prices cannot regress to an older trading date", async () => {
+  const state = workspace({
+    quotes: { value: { AAPL: { date: "2026-11-05", close: 200 } } },
+    fetchStockQuotes: async () => ({
+      quotes: { AAPL: { date: "2026-11-04", close: 100 } },
+    }),
+  });
+  await state.refreshQuotes();
+  assert.equal(state.quotes.value.AAPL.close, 200);
+});
+
+test("new chart data also updates previously loaded strategy history", async () => {
+  const state = workspace({
+    strategyRows: { value: [bar("2020-01-02", 50), bar("2026-10-30", 100)] },
+  });
+  await state.load(true);
+  assert.deepEqual(
+    Array.from(state.strategyRows.value, (row) => row.close),
+    [50, 101, 105],
+  );
 });
 
 test("sidebar quotes cannot overwrite the selected chart price", async () => {

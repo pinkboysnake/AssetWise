@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from contextlib import asynccontextmanager
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 
 # 配置日志
@@ -31,7 +31,18 @@ async def lifespan(app: FastAPI):
     scheduler.start()
 
     # 导入任务
-    from app.tasks import fetch_nas100_data_task
+    from app.tasks import fetch_nas100_data_task, refresh_nas100_snapshot
+
+    scheduler.add_job(
+        refresh_nas100_snapshot,
+        "interval",
+        seconds=60,
+        id="nas100-freshness",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=30,
+        next_run_time=datetime.now(timezone.utc),
+    )
 
     # 添加定时任务 - 每天早上9:30执行（美国东部时间开盘）
     scheduler.add_job(

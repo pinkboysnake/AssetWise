@@ -1,12 +1,17 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query, Response
 from datetime import datetime
-from app.tasks import get_correlation_history, get_quotes_batch, get_stock_data
+from app.tasks import get_correlation_history, get_quotes_batch, get_stock_snapshot
 from app.config import settings
 from app.models import StocksResponse, DataResponse
 
+async def disable_market_cache(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+
+
 router = APIRouter(
     prefix="/api/stocks",
-    tags=["stocks"]
+    tags=["stocks"],
+    dependencies=[Depends(disable_market_cache)],
 )
 
 
@@ -61,6 +66,7 @@ async def get_stock(
     symbol: str,
     period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, 20y, ytd, max"),
     interval: str = Query("1d", pattern="^(1d|1h)$", description="K线周期: 1d(日线) 或 1h(小时线)"),
+    refresh: bool = Query(False, description="跳过行情缓存重新核验，不绕过数据源限流"),
 ):
     """
     获取指定股票的历史数据
@@ -71,17 +77,12 @@ async def get_stock(
     - interval: K线周期 (默认: 1d)
     """
     try:
-        data = await get_stock_data(symbol.upper(), period, interval)
-        if data:
+        snapshot = await get_stock_snapshot(symbol.upper(), period, interval, force_refresh=refresh)
+        if snapshot["data"]:
             return DataResponse(
                 status="success",
-                message=f"获取 {symbol} 数据成功",
-                data={
-                    "symbol": symbol.upper(),
-                    "period": period,
-                    "data": data,
-                    "count": len(data)
-                },
+                message=snapshot["warning"] or f"获取 {symbol} 数据成功",
+                data=snapshot,
                 timestamp=datetime.now()
             )
         else:

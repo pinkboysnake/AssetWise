@@ -2,11 +2,16 @@ import asyncio
 import logging
 import math
 import re
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from functools import lru_cache
+from time import monotonic
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
+import exchange_calendars as calendars
+import pandas as pd
 
 from app.cache import cache, kline_key, quote_key
 from app.config import settings
@@ -15,9 +20,12 @@ from app.database import load_latest, load_rows, upsert_rows
 logger = logging.getLogger(__name__)
 SOURCE = "Yahoo Finance"
 KLINE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
+BACKUP_KLINE_URL = "https://query2.finance.yahoo.com/v8/finance/chart"
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 SPARK_BATCH = 20  # Yahoo spark 单次最多 20 个标的
 LIVE_TTL = 2
+MAX_CLOSED_TTL = 60
+MARKET_DELAY_MINUTES = 20
 CORRELATION_SYMBOLS = ("GLD", "^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB", "BZ=F")
 CORRELATION_TTL = 300
 CORRELATION_CACHE_KEY = "correlation:history:20y:v1"
@@ -34,15 +42,23 @@ PERIOD_DAYS = {
     "20y": 7320, "ytd": 366, "max": 36500,
 }
 SHORT_PERIODS = {"1d", "5d", "1mo"}
-TINY_PERIODS = {"1d", "5d"}
 _client = None
 _correlation_pending = None
-# 标的 -> 非盘中抓取所确认的最新日期；盘中写入库的末行只是快照，不是收盘价
-_final_dates: dict[str, str] = {}
+_history_pending = {}
+_history_failures = {}
+_latest_observations = {}
+_provider_retry_at = 0
+
+
+class ProviderCooldown(httpx.HTTPError):
+    pass
 
 
 def init_http():
-    global _client
+    global _client, _provider_retry_at
+    _provider_retry_at = 0
+    _history_failures.clear()
+    _latest_observations.clear()
     _client = httpx.AsyncClient(
         timeout=12.0,
         headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"},
@@ -52,6 +68,12 @@ def init_http():
 
 async def close_http():
     global _client
+    pending = list(_history_pending.values())
+    for request in pending:
+        request.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    _history_pending.clear()
     if _client:
         await _client.aclose()
         _client = None
@@ -65,12 +87,25 @@ def _period_start(period: str, today) -> str:
     return start.isoformat()
 
 
-def _market_open() -> bool:
-    """美股交易时段: 周一至周五 9:30-16:00 (纽约时间)"""
-    now = datetime.now(ZoneInfo("America/New_York"))
-    if now.weekday() >= 5:
-        return False
-    return time(9, 30) <= now.time() <= time(16, 0)
+@lru_cache(maxsize=1)
+def _us_calendar():
+    return calendars.get_calendar("XNYS")
+
+
+def _market_open(now=None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    calendar = _us_calendar()
+    session = calendar.minute_to_session(pd.Timestamp(now).floor("min"), direction="previous")
+    return calendar.session_open(session) <= now <= calendar.session_close(session) + timedelta(minutes=MARKET_DELAY_MINUTES)
+
+
+def _expected_data_date(symbol, now=None):
+    if symbol not in {settings.nas100_symbol, "^GSPC", "^DJI", "^RUT"}:
+        if symbol not in settings.nas100_stocks or symbol.startswith("^") or "." in symbol or "=" in symbol or symbol.endswith("-USD"):
+            return None
+    moment = (now or datetime.now(timezone.utc)) - timedelta(minutes=MARKET_DELAY_MINUTES)
+    session = _us_calendar().minute_to_session(pd.Timestamp(moment).floor("min"), direction="previous")
+    return session.date().isoformat()
 
 
 def _is_live(symbol: str) -> bool:
@@ -82,7 +117,61 @@ def _valid_symbol(symbol: str) -> bool:
     return len(symbol) <= MAX_SYMBOL_LENGTH and bool(SYMBOL_PATTERN.fullmatch(symbol))
 
 
-async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
+def _freshness_warning(symbol, rows, metadata, now=None):
+    now = now or datetime.now(timezone.utc)
+    expected = _expected_data_date(symbol, now)
+    if expected is None:
+        return None
+    if rows[-1]["date"][:10] < expected:
+        return f"行情落后，预计至少截至 {expected}，实际截至 {rows[-1]['date']}"
+    if expected == now.astimezone(ZoneInfo("America/New_York")).date().isoformat() and _market_open(now):
+        market_time = (metadata or {}).get("regularMarketTime")
+        if not isinstance(market_time, (int, float)) or not math.isfinite(market_time):
+            return "数据源未提供有效行情时间，无法确认盘中时效"
+        age = now.timestamp() - market_time
+        if age < -300 or age > MARKET_DELAY_MINUTES * 60:
+            return "行情时间异常或已落后超过20分钟"
+    return None
+
+
+def _observation_key(rows, metadata):
+    market_time = (metadata or {}).get("regularMarketTime", 0)
+    if not isinstance(market_time, (int, float)) or not math.isfinite(market_time):
+        market_time = 0
+    return rows[-1]["date"], market_time
+
+
+def _older_than_known(symbol, rows, metadata):
+    known = _latest_observations.get(symbol)
+    return known is not None and _observation_key(rows, metadata) < known[0]
+
+
+def _remember_observation(symbol, rows, metadata):
+    if not _older_than_known(symbol, rows, metadata):
+        _latest_observations[symbol] = (_observation_key(rows, metadata), rows[-1], metadata)
+
+
+async def _request_yahoo(url, params):
+    global _provider_retry_at
+    if monotonic() < _provider_retry_at:
+        raise ProviderCooldown("Yahoo Finance 请求过于频繁（429），正在等待重试")
+    response = await _client.get(url, params=params, timeout=httpx.Timeout(6, connect=3))
+    if response.status_code == 429:
+        retry_after = response.headers.get("Retry-After", "30")
+        try:
+            delay = float(retry_after)
+        except ValueError:
+            try:
+                delay = (parsedate_to_datetime(retry_after) - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                delay = 30
+        _provider_retry_at = monotonic() + max(30, delay if math.isfinite(delay) else 30)
+        raise ProviderCooldown("Yahoo Finance 请求过于频繁（429），正在等待重试")
+    response.raise_for_status()
+    return response
+
+
+async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d", *, base_url=KLINE_URL):
     """从 Yahoo 拉取原始数据（不落库）"""
     if period in ("20y", "max"):
         # range=max 会被 Yahoo 降级为月线，改用起止时间获取完整日线
@@ -95,11 +184,7 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d"):
         }
     else:
         params = {"range": period, "interval": interval}
-    response = await _client.get(
-        f"{KLINE_URL}/{quote(symbol, safe='')}",
-        params=params,
-    )
-    response.raise_for_status()
+    response = await _request_yahoo(f"{base_url}/{quote(symbol, safe='')}", params)
     payload = response.json()
     chart = payload["chart"]
     if chart.get("error") or not chart.get("result"):
@@ -178,7 +263,32 @@ def _clip(rows: list[dict], period: str) -> list[dict]:
     return [row for row in rows if row["date"] >= start]
 
 
-async def _history(symbol: str, period: str, interval: str = "1d"):
+def _market_cache_entry(rows, metadata, is_live):
+    return {
+        "rows": rows,
+        "metadata": metadata,
+        "fetched_at": datetime.now(timezone.utc).timestamp(),
+        "date": datetime.now(ZoneInfo("America/New_York")).date().isoformat(),
+        "live": is_live,
+    }
+
+
+def _read_market_cache(entry, ttl, is_live):
+    if not isinstance(entry, dict) or entry.get("live") != is_live:
+        return None
+    if entry.get("date") != datetime.now(ZoneInfo("America/New_York")).date().isoformat():
+        return None
+    rows = entry.get("rows")
+    fetched_at = entry.get("fetched_at")
+    if not isinstance(rows, list) or not rows or not isinstance(fetched_at, (int, float)):
+        return None
+    age = datetime.now(timezone.utc).timestamp() - fetched_at
+    if not math.isfinite(age) or age < 0 or age >= ttl:
+        return None
+    return rows, entry.get("metadata")
+
+
+async def _history(symbol: str, period: str, interval: str = "1d", *, force_refresh=False):
     """带 Redis + 数据库缓存的行情读取"""
     if period not in PERIOD_DAYS:
         raise ValueError("Unsupported period")
@@ -186,77 +296,154 @@ async def _history(symbol: str, period: str, interval: str = "1d"):
     if not _valid_symbol(symbol):
         raise ValueError("Invalid symbol")
 
-    cached = await cache.get(kline_key(symbol, period, interval))
-    if cached:
-        return cached, None
-
-    today = datetime.now(ZoneInfo("America/New_York")).date()
-    stale_limit = (today - timedelta(days=3)).isoformat()
     is_live = _is_live(symbol)
-    ttl_short = LIVE_TTL if is_live else settings.redis_ttl_short
-    ttl_long = LIVE_TTL if is_live else settings.redis_ttl_long
-    daily = interval == "1d"
-
-    if daily and not is_live and period in TINY_PERIODS:
-        db_rows = await load_latest(symbol, 5)
-        needed = 1 if period == "1d" else 5
-        if (
-            db_rows
-            and db_rows[-1]["date"] >= stale_limit
-            and _final_dates.get(symbol) == db_rows[-1]["date"]
-            and len(db_rows) >= needed
-        ):
-            rows = _clip(db_rows, period)
-            if rows:
-                await cache.set(kline_key(symbol, period, interval), rows, ttl_short)
-                return rows, None
-    elif daily and not is_live and period != "max":
-        start = _period_start(period, today)
-        db_rows = await load_rows(symbol, start=start)
-        covered = db_rows and db_rows[0]["date"] <= start
-        if (
-            db_rows
-            and db_rows[-1]["date"] >= stale_limit
-            and _final_dates.get(symbol) == db_rows[-1]["date"]
-            and covered
-        ):
-            await cache.set(kline_key(symbol, period, interval), db_rows, ttl_long)
-            return db_rows, None
-
-    try:
-        rows, metadata = await _fetch_yahoo(symbol, period, interval)
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError) as exc:
-        logger.warning("Yahoo Finance request failed for %s: %s", symbol, exc)
-        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
-            raise RuntimeError("Yahoo Finance 请求过于频繁（429），请稍后重试") from exc
-        if not daily:
-            raise RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试") from exc
-        if period in ("20y", "max"):
-            fallback = await load_rows(symbol, start=_period_start(period, today))
-        else:
-            fallback = await load_latest(symbol, 2600)
-        if fallback:
-            fallback = _clip(fallback, period)
-            if fallback:
-                logger.info("Yahoo 失败，使用数据库存量数据: %s %s", symbol, period)
-                return fallback, None
-        raise RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试") from exc
-
-    if daily:
-        await upsert_rows(symbol, rows)
-        if not is_live:
-            _final_dates[symbol] = rows[-1]["date"]
+    ttl_short = LIVE_TTL if is_live else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
+    ttl_long = LIVE_TTL if is_live else min(settings.redis_ttl_long, MAX_CLOSED_TTL)
     ttl = ttl_short if period in SHORT_PERIODS else ttl_long
-    await cache.set(kline_key(symbol, period, interval), rows, ttl)
-    return rows, metadata
+    cached = _read_market_cache(
+        await cache.get(kline_key(symbol, period, interval)), ttl, is_live,
+    )
+    if cached and not force_refresh and not _freshness_warning(symbol, *cached) and not _older_than_known(symbol, *cached):
+        if interval == "1d":
+            _remember_observation(symbol, *cached)
+        return cached
+    key = kline_key(symbol, period, interval)
+    pending = _history_pending.get(key)
+    if pending is None or pending.done():
+        pending = asyncio.create_task(_load_history(symbol, period, interval, ttl, is_live))
+        _history_pending[key] = pending
+
+        def finish(request):
+            if _history_pending.get(key) is request:
+                _history_pending.pop(key, None)
+            if not request.cancelled():
+                request.exception()
+
+        pending.add_done_callback(finish)
+    return await asyncio.shield(pending)
+
+
+async def _load_history(symbol, period, interval, ttl, is_live):
+    key = kline_key(symbol, period, interval)
+    failure = _history_failures.get(key)
+    if failure and monotonic() < failure["retry_at"]:
+        return await _history_fallback(symbol, period, interval, failure)
+
+    error = RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试")
+    candidate = (failure or {}).get("candidate")
+    for base_url in (KLINE_URL, BACKUP_KLINE_URL):
+        try:
+            if base_url == KLINE_URL:
+                request = _fetch_yahoo(symbol, period, interval)
+            else:
+                request = _fetch_yahoo(symbol, period, interval, base_url=base_url)
+            rows, metadata = await asyncio.wait_for(request, timeout=6)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError) as exc:
+            error = exc
+            logger.warning("Yahoo Finance request failed for %s: %s", symbol, exc)
+            if isinstance(exc, ProviderCooldown):
+                break
+            continue
+        metadata = {**(metadata or {}), "fetched_at": datetime.now(timezone.utc).isoformat()}
+        warning = _freshness_warning(symbol, rows, metadata)
+        if interval == "1d" and _older_than_known(symbol, rows, metadata):
+            warning = "数据源返回了早于已确认行情的记录"
+        if warning:
+            error = RuntimeError(warning)
+            metadata["freshness_warning"] = warning
+            if candidate is None or _observation_key(rows, metadata) >= _observation_key(*candidate):
+                candidate = rows, metadata
+            continue
+        if interval == "1d":
+            _remember_observation(symbol, rows, metadata)
+            try:
+                await asyncio.wait_for(upsert_rows(symbol, rows), timeout=3)
+            except Exception:
+                logger.exception("行情已获取但数据库保存失败: %s", symbol)
+                metadata["persistence_warning"] = "行情已更新，但本地保存失败"
+        _history_failures.pop(key, None)
+        await cache.set(key, _market_cache_entry(rows, metadata, is_live), ttl)
+        return rows, metadata
+
+    attempts = (failure or {}).get("attempts", 0) + 1
+    delay = min(60, 5 * 2 ** min(attempts - 1, 4))
+    failure = {
+        "retry_at": max(monotonic() + delay, _provider_retry_at),
+        "attempts": attempts,
+        "error": str(error),
+        "candidate": candidate,
+    }
+    _history_failures[key] = failure
+    return await _history_fallback(symbol, period, interval, failure)
+
+
+async def _history_fallback(symbol, period, interval, failure):
+    fallback = []
+    if interval == "1d":
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        try:
+            if period in ("20y", "max"):
+                request = load_rows(symbol, start=_period_start(period, today))
+            else:
+                request = load_latest(symbol, 2600)
+            fallback = await asyncio.wait_for(request, timeout=3)
+        except Exception:
+            logger.exception("行情回退读取数据库失败: %s", symbol)
+        fallback = _clip(fallback, period) if fallback else []
+    metadata = {"database_fallback": True}
+    candidate = failure.get("candidate")
+    if candidate and (not fallback or candidate[0][-1]["date"] > fallback[-1]["date"]):
+        fallback, candidate_metadata = candidate
+        metadata = {**candidate_metadata, "provider_stale": True}
+    known = _latest_observations.get(symbol) if interval == "1d" else None
+    if known and (not fallback or known[1]["date"] >= fallback[-1]["date"]):
+        merged = {row["date"]: row for row in fallback}
+        merged[known[1]["date"]] = known[1]
+        fallback = _clip([merged[date] for date in sorted(merged)], period)
+        metadata = {**(known[2] or {}), "last_success_fallback": True}
+    if fallback:
+        return fallback, {
+            **metadata,
+            "retry_after": max(1, math.ceil(failure["retry_at"] - monotonic())),
+            "failure_reason": failure["error"],
+        }
+    if "429" in failure["error"]:
+        raise RuntimeError(failure["error"])
+    raise RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试")
+
+
+def _data_status(rows, metadata, symbol):
+    metadata = metadata or {}
+    is_fallback = bool(metadata.get("database_fallback") or metadata.get("last_success_fallback") or metadata.get("provider_stale"))
+    data_date = rows[-1]["date"]
+    market_time = metadata.get("regularMarketTime")
+    freshness_warning = metadata.get("freshness_warning") or _freshness_warning(symbol, rows, metadata)
+    warning = freshness_warning
+    if metadata.get("database_fallback"):
+        source = "Database cache"
+        warning = f"行情源暂不可用，显示本地历史数据（截至 {data_date}）"
+    elif metadata.get("last_success_fallback"):
+        source = "Last known good"
+        warning = f"行情更新失败，保留上次成功行情（截至 {data_date}）"
+    else:
+        source = SOURCE
+    warning = warning or metadata.get("persistence_warning")
+    return {
+        "source": source,
+        "data_date": data_date,
+        "market_time": datetime.fromtimestamp(market_time, timezone.utc).isoformat() if market_time is not None else None,
+        "is_fallback": is_fallback,
+        "is_stale": is_fallback or bool(freshness_warning),
+        "expected_date": _expected_data_date(symbol),
+        "checked_at": metadata.get("fetched_at"),
+        "retry_after": metadata.get("retry_after", 0),
+        "warning": warning,
+    }
 
 
 async def get_latest_nas100_data():
     rows, metadata = await _history(settings.nas100_symbol, "5d")
     latest = rows[-1]
-    market_time = None
-    if metadata and metadata.get("regularMarketTime") is not None:
-        market_time = datetime.fromtimestamp(metadata["regularMarketTime"], timezone.utc).isoformat()
     return {
         "symbol": settings.nas100_symbol,
         "price": latest["close"],
@@ -265,8 +452,7 @@ async def get_latest_nas100_data():
         "open": latest["open"],
         "volume": latest["volume"],
         "date": latest["date"],
-        "market_time": market_time,
-        "source": SOURCE,
+        **_data_status(rows, metadata, settings.nas100_symbol),
         "interval": "1d",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -275,6 +461,17 @@ async def get_latest_nas100_data():
 async def get_stock_data(symbol: str, period: str = "1mo", interval: str = "1d"):
     rows, _ = await _history(symbol, period, interval)
     return rows
+
+
+async def get_stock_snapshot(symbol: str, period: str = "1mo", interval: str = "1d", *, force_refresh=False):
+    rows, metadata = await _history(symbol, period, interval, force_refresh=force_refresh)
+    return {
+        "symbol": symbol.upper(),
+        "period": period,
+        "data": rows,
+        "count": len(rows),
+        **_data_status(rows, metadata, symbol.upper()),
+    }
 
 
 async def get_correlation_history():
@@ -321,13 +518,12 @@ async def _load_correlation_history():
     return response
 
 
-async def _fetch_spark(symbols: list[str], period: str) -> dict[str, list[dict]]:
+async def _fetch_spark(symbols: list[str], period: str) -> dict[str, tuple[list[dict], dict]]:
     """一次请求获取多个标的的日线收盘价（行只含 date/close）"""
-    response = await _client.get(
+    response = await _request_yahoo(
         SPARK_URL,
-        params={"symbols": ",".join(symbols), "range": period, "interval": "1d"},
+        {"symbols": ",".join(symbols), "range": period, "interval": "1d"},
     )
-    response.raise_for_status()
     wanted = set(symbols)
     result = {}
     for item in response.json()["spark"]["result"] or []:
@@ -347,7 +543,9 @@ async def _fetch_spark(symbols: list[str], period: str) -> dict[str, list[dict]]
             if date <= today:
                 rows[date] = {"date": date, "close": float(close)}
         if rows:
-            result[symbol] = [rows[date] for date in sorted(rows)]
+            result[symbol] = [rows[date] for date in sorted(rows)], {
+                **meta, "fetched_at": datetime.now(timezone.utc).isoformat(),
+            }
     return result
 
 
@@ -357,8 +555,9 @@ async def get_quotes_batch(symbols: list[str], period: str = "5d"):
     if period in SHORT_PERIODS:
         missing = []
         for symbol in filter(_valid_symbol, symbols):
-            cached = await cache.get(quote_key(symbol, period))
-            if cached:
+            ttl = LIVE_TTL if _is_live(symbol) else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
+            cached = _read_market_cache(await cache.get(quote_key(symbol, period)), ttl, _is_live(symbol))
+            if cached and not _freshness_warning(symbol, *cached) and not _older_than_known(symbol, *cached):
                 quotes[symbol] = cached
             else:
                 missing.append(symbol)
@@ -368,18 +567,21 @@ async def get_quotes_batch(symbols: list[str], period: str = "5d"):
             except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError) as exc:
                 logger.warning("Yahoo 批量行情失败，改为逐个获取: %s", exc)
                 continue
-            for symbol, rows in fetched.items():
-                quotes[symbol] = rows
-                ttl = LIVE_TTL if _is_live(symbol) else settings.redis_ttl_short
-                await cache.set(quote_key(symbol, period), rows, ttl)
+            for symbol, (rows, metadata) in fetched.items():
+                if _freshness_warning(symbol, rows, metadata) or _older_than_known(symbol, rows, metadata):
+                    continue
+                quotes[symbol] = rows, metadata
+                is_live = _is_live(symbol)
+                ttl = LIVE_TTL if is_live else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
+                await cache.set(quote_key(symbol, period), _market_cache_entry(rows, metadata, is_live), ttl)
 
     semaphore = asyncio.Semaphore(8)
 
     async def worker(symbol):
         async with semaphore:
             try:
-                rows, _ = await _history(symbol, period)
-                return symbol, rows
+                snapshot = await _history(symbol, period)
+                return symbol, snapshot
             except Exception as exc:
                 logger.warning("批量行情获取失败 %s: %s", symbol, exc)
                 return symbol, None
@@ -387,7 +589,21 @@ async def get_quotes_batch(symbols: list[str], period: str = "5d"):
     rest = [symbol for symbol in symbols if symbol not in quotes]
     results = await asyncio.gather(*(worker(s) for s in rest))
     quotes.update({s: r for s, r in results if r})
-    return quotes
+    return {
+        symbol: [*rows[:-1], {**rows[-1], **_data_status(rows, metadata, symbol)}]
+        for symbol, (rows, metadata) in quotes.items()
+    }
+
+
+async def refresh_nas100_snapshot():
+    try:
+        snapshot = await get_stock_snapshot(settings.nas100_symbol, "5d", force_refresh=True)
+        if snapshot["warning"]:
+            logger.warning("NAS100 定时核验异常: %s", snapshot["warning"])
+        return snapshot
+    except RuntimeError as exc:
+        logger.warning("NAS100 定时核验失败: %s", exc)
+        return None
 
 
 async def fetch_nas100_data_task():

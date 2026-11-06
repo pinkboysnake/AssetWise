@@ -48,7 +48,8 @@ class RedisCache:
             import redis.asyncio as redis
 
             self._client = redis.from_url(
-                self._url, decode_responses=True, socket_connect_timeout=2
+                self._url, decode_responses=True, socket_connect_timeout=2,
+                socket_timeout=1, retry_on_timeout=False,
             )
             await self._client.ping()
             self.available = True
@@ -103,12 +104,8 @@ cache = RedisCache(settings.redis_url)
 
 
 def kline_key(symbol: str, period: str, interval: str = "1d") -> str:
-    if period == "max":
-        return f"kline:{symbol}:max:{interval}:v2"
-    if interval == "1d":
-        return f"kline:{symbol}:{period}"
-    return f"kline:{symbol}:{period}:{interval}"
+    return f"kline:{symbol}:{period}:{interval}:v3"
 
 
 def quote_key(symbol: str, period: str) -> str:
-    return f"quote:{symbol}:{period}"
+    return f"quote:{symbol}:{period}:v2"

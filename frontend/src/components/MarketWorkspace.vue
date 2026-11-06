@@ -126,6 +126,15 @@ const error = ref("");
 const listError = ref("");
 const connected = ref(null);
 const updatedAt = ref("");
+const dataSource = ref("Yahoo Finance");
+const dataWarning = ref("");
+const dataMarketTime = ref("");
+const sourceName = computed(
+  () =>
+    ({ "Database cache": "本地历史数据", "Last known good": "上次成功行情" })[
+      dataSource.value
+    ] || dataSource.value,
+);
 const notice = ref("");
 const chartRef = ref(null);
 const workspace = ref(null);
@@ -203,6 +212,10 @@ let liveRefreshing = false;
 let quotesRefreshing = false;
 const LIVE_REFRESH_MS = 3000;
 const QUOTE_REFRESH_MS = 10000;
+const MAX_CHECK_AGE_MS = 90000;
+let lastVerifiedAt = 0;
+let consecutiveFailures = 0;
+let nextLiveRefreshAt = 0;
 let noticeTimer;
 const periods = [
   { value: "1mo", label: "1个月" },
@@ -366,22 +379,53 @@ function storeQuote(value, data) {
   };
 }
 
-async function load(background = false) {
+function mergeRows(existing, incoming) {
+  const merged = new Map(existing.map((row) => [row.date, row]));
+  const firstDate = existing[0]?.date;
+  for (const row of incoming) {
+    if (!firstDate || row.date >= firstDate) merged.set(row.date, row);
+  }
+  return [...merged.values()].sort((left, right) =>
+    left.date.localeCompare(right.date),
+  );
+}
+
+function recordRefreshFailure(message, retryAfter = 0) {
+  dataWarning.value = message || "无法确认最新行情";
+  consecutiveFailures++;
+  const delay = Math.max(
+    Math.min(60000, LIVE_REFRESH_MS * 2 ** Math.min(consecutiveFailures, 5)),
+    (Number(retryAfter) || 0) * 1000,
+  );
+  nextLiveRefreshAt = Date.now() + delay;
+}
+
+async function load(background = false, force = false) {
   // 前台加载中不启动后台刷新，否则会作废前台请求导致 loading 卡住
   if (background && loading.value) return;
   const current = ++requestId;
   const selected = symbol.value;
+  const preserving = background || (force && rows.value.length > 0);
   if (!background) {
     loading.value = true;
     error.value = "";
     hovered.value = null;
-    rows.value = [];
+    if (!preserving) {
+      rows.value = [];
+      dataMarketTime.value = "";
+      dataWarning.value = "";
+      lastVerifiedAt = 0;
+      consecutiveFailures = 0;
+      nextLiveRefreshAt = 0;
+    }
   }
   try {
-    const incremental = background && rows.value.length > 0;
+    const incremental = preserving && rows.value.length > 0;
     const response = await fetchStockData(
       selected,
       incremental ? "5d" : period.value,
+      "1d",
+      { forceRefresh: force },
     );
     if (current !== requestId || disposed) return;
     const unique = new Map();
@@ -397,21 +441,36 @@ async function load(background = false) {
     const data = [...unique.values()].sort((left, right) =>
       left.date.localeCompare(right.date),
     );
-    if (!data.length) {
-      if (!background) throw new Error("该标的暂无可用日线数据");
-      return;
+    if (!data.length) throw new Error("该标的暂无可用日线数据");
+    const previous = rows.value.at(-1);
+    const incoming = data.at(-1);
+    const previousTime = Date.parse(dataMarketTime.value);
+    const incomingTime = Date.parse(response.data?.market_time);
+    if (
+      incremental &&
+      previous &&
+      (incoming.date < previous.date ||
+        (incoming.date === previous.date &&
+          Number.isFinite(previousTime) &&
+          (!Number.isFinite(incomingTime) || incomingTime < previousTime)))
+    ) {
+      recordRefreshFailure(
+        response.data?.warning || "收到较旧行情，已保留当前较新的报价",
+        response.data?.retry_after,
+      );
+      return false;
     }
     if (incremental) {
-      const merged = new Map(rows.value.map((row) => [row.date, row]));
-      const firstDate = rows.value[0].date;
-      for (const row of data) {
-        if (row.date >= firstDate) merged.set(row.date, row);
-      }
-      rows.value = [...merged.values()].sort((left, right) =>
-        left.date.localeCompare(right.date),
-      );
+      rows.value = mergeRows(rows.value, data);
     } else rows.value = data;
     storeQuote(selected, rows.value);
+    error.value = "";
+    connected.value = true;
+    dataSource.value = response.data?.source || "Yahoo Finance";
+    dataWarning.value = response.data?.warning || "";
+    dataMarketTime.value = response.data?.market_time || "";
+    if (strategySymbol === selected && strategyRows.value.length)
+      strategyRows.value = mergeRows(strategyRows.value, data);
     if (strategySymbol !== selected) {
       strategySymbol = selected;
       strategyRows.value = [];
@@ -428,8 +487,12 @@ async function load(background = false) {
             )
               uniqueRows.set(row.date, row);
           }
-          strategyRows.value = [...uniqueRows.values()].sort((left, right) =>
+          const history = [...uniqueRows.values()].sort((left, right) =>
             left.date.localeCompare(right.date),
+          );
+          strategyRows.value = mergeRows(
+            history,
+            symbol.value === selected ? rows.value : [],
           );
         })
         .catch(() => {});
@@ -437,9 +500,30 @@ async function load(background = false) {
     updatedAt.value = new Date(response.timestamp).toLocaleTimeString("zh-CN", {
       hour12: false,
     });
+    const checkedAt = Date.parse(response.data?.checked_at);
+    if (
+      response.data?.is_stale ||
+      response.data?.is_fallback ||
+      (Number.isFinite(checkedAt) &&
+        (Date.now() - checkedAt > MAX_CHECK_AGE_MS ||
+          checkedAt - Date.now() > 300000))
+    ) {
+      recordRefreshFailure(
+        response.data?.warning || "超过90秒未能核验行情，正在重新获取",
+        response.data?.retry_after,
+      );
+      return false;
+    }
+    lastVerifiedAt = Number.isFinite(checkedAt) ? checkedAt : Date.now();
+    consecutiveFailures = 0;
+    nextLiveRefreshAt = 0;
+    return true;
   } catch (failure) {
-    if (current === requestId && !disposed && !background)
-      error.value = failure.message;
+    if (current === requestId && !disposed) {
+      if (preserving) recordRefreshFailure(failure.message);
+      else error.value = failure.message;
+    }
+    return false;
   } finally {
     if (current === requestId && !disposed && !background)
       loading.value = false;
@@ -448,7 +532,8 @@ async function load(background = false) {
 
 async function refreshQuotes() {
   const list = allSymbols.value;
-  if (!list.length || quotesRefreshing || document.hidden) return;
+  if (!list.length || quotesRefreshing || document.hidden || !navigator.onLine)
+    return;
   quotesRefreshing = true;
   try {
     // 后端单次最多 50 个标的
@@ -459,10 +544,27 @@ async function refreshQuotes() {
       batches.map((batch) => fetchStockQuotes(batch).catch(() => null)),
     );
     if (disposed) return;
+    let newerChartQuote = false;
     for (const response of responses) {
       for (const [value, quote] of Object.entries(response?.quotes || {})) {
-        if (value === symbol.value && rows.value.length) continue;
+        if (!Number.isFinite(quote.close)) continue;
+        if (value === symbol.value && rows.value.length) {
+          if (!quote.is_stale && quote.date > rows.value.at(-1).date)
+            newerChartQuote = true;
+          continue;
+        }
+        const previous = quotes.value[value];
+        if (previous?.date && (!quote.date || quote.date < previous.date))
+          continue;
+        if (
+          quote.date === previous?.date &&
+          Number.isFinite(Date.parse(previous?.market_time)) &&
+          (!Number.isFinite(Date.parse(quote.market_time)) ||
+            Date.parse(quote.market_time) < Date.parse(previous.market_time))
+        )
+          continue;
         quotes.value[value] = {
+          ...quote,
           close: quote.close,
           date: quote.date,
           change: quote.change,
@@ -470,6 +572,7 @@ async function refreshQuotes() {
         };
       }
     }
+    if (newerChartQuote) await refreshLive(true);
   } finally {
     quotesRefreshing = false;
   }
@@ -598,23 +701,37 @@ watch(interval, () => {
 function closeIndicatorMenu(event) {
   if (!indicatorMenu.value?.contains(event.target)) indicatorOpen.value = false;
 }
-async function refreshLive() {
+async function refreshLive(force = false) {
   if (liveRefreshing || document.hidden) return;
+  if (!navigator.onLine) {
+    markOffline();
+    return;
+  }
+  if (!force && Date.now() < nextLiveRefreshAt) return;
+  const overdue =
+    lastVerifiedAt && Date.now() - lastVerifiedAt > MAX_CHECK_AGE_MS;
   liveRefreshing = true;
   try {
-    if (marketOpen() || symbol.value.endsWith("-USD")) await load(true);
+    await load(true, force || consecutiveFailures > 0 || Boolean(overdue));
   } finally {
     liveRefreshing = false;
   }
 }
 function refreshVisible() {
   if (document.hidden) return;
-  refreshLive();
+  nextLiveRefreshAt = 0;
+  refreshLive(true);
   refreshQuotes();
+}
+function markOffline() {
+  dataWarning.value = "网络已断开，当前显示上次取得的行情";
 }
 onMounted(() => {
   document.addEventListener("pointerdown", closeIndicatorMenu);
   document.addEventListener("visibilitychange", refreshVisible);
+  window.addEventListener("online", refreshVisible);
+  window.addEventListener("focus", refreshVisible);
+  window.addEventListener("offline", markOffline);
   load();
   loadList();
   fetchSystemStatus()
@@ -645,6 +762,9 @@ onUnmounted(() => {
   requestId++;
   document.removeEventListener("pointerdown", closeIndicatorMenu);
   document.removeEventListener("visibilitychange", refreshVisible);
+  window.removeEventListener("online", refreshVisible);
+  window.removeEventListener("focus", refreshVisible);
+  window.removeEventListener("offline", markOffline);
   clearInterval(poll);
   clearInterval(quotePoll);
   clearTimeout(noticeTimer);
@@ -801,7 +921,7 @@ onUnmounted(() => {
         title="刷新行情"
         aria-label="刷新行情"
         :disabled="loading"
-        @click="load()"
+        @click="load(false, true)"
       >
         <RefreshCw :size="17" :class="{ spinning: loading }" />
       </button>
@@ -1030,7 +1150,7 @@ onUnmounted(() => {
                 ><Activity :size="28" /><strong>{{
                   error || "暂无行情数据"
                 }}</strong
-                ><button class="retry-button" @click="load()">
+                ><button class="retry-button" @click="load(false, true)">
                   重新加载
                 </button></template
               >
@@ -1361,7 +1481,10 @@ onUnmounted(() => {
             >
           </div>
           <div class="details-meta">
-            <span><i></i>腾讯财经</span><span>日线行情 · 可能延迟</span>
+            <span><i></i>{{ sourceName }}</span
+            ><span :class="{ negative: dataWarning }">{{
+              dataWarning ? "行情更新异常" : "日线行情 · 可能延迟"
+            }}</span>
           </div>
           <dl>
             <div>
@@ -1388,12 +1511,19 @@ onUnmounted(() => {
       <span
         ><i :class="{ online: connected }"></i
         >{{ connected ? "后端服务已连接" : "后端未连接" }}</span
-      ><span class="source-label"
-        >腾讯财经 <span>·</span> {{ intervalName }}
+      ><span
+        class="source-label"
+        :class="{ negative: dataWarning }"
+        :title="dataWarning"
+        role="status"
+        >{{ sourceName }} <span>·</span>
+        {{ dataWarning ? "行情更新异常" : intervalName }}
         {{ interval !== "D" ? "（日线聚合）" : "" }}</span
       ><span class="status-right"
-        >{{ updatedAt ? `获取于 ${updatedAt}` : "等待数据"
-        }}<span class="status-divider">|</span>NASDAQ 100</span
+        >{{ latest ? `数据截至 ${latest.date}` : "等待数据"
+        }}<template v-if="updatedAt"
+          ><span class="status-divider">|</span>获取于 {{ updatedAt }}</template
+        ></span
       >
     </footer>
     <div v-if="notice" class="toast" role="status">{{ notice }}</div>

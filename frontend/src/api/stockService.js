@@ -18,6 +18,7 @@ async function request(path, options = {}) {
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       ...fetchOptions,
+      cache: "no-store",
       headers,
       signal: controller.signal,
     });
@@ -73,10 +74,15 @@ export async function fetchStocksList() {
 }
 
 // 获取单只股票数据
-export async function fetchStockData(symbol, period = "1mo", interval = "1d") {
+export async function fetchStockData(
+  symbol,
+  period = "1mo",
+  interval = "1d",
+  { forceRefresh = false } = {},
+) {
   try {
     return await request(
-      `/api/stocks/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}&interval=${encodeURIComponent(interval)}`,
+      `/api/stocks/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}&interval=${encodeURIComponent(interval)}${forceRefresh ? "&refresh=true" : ""}`,
     );
   } catch (error) {
     console.error(`Error fetching data for ${symbol}:`, error);
