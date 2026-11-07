@@ -4,6 +4,7 @@ import {
   FEE_RATE,
   backtestable,
   buildStrategies,
+  marketMetrics,
   pairBenchmark,
   referenceSymbols,
   xirr,
@@ -40,6 +41,111 @@ const flat = (value) => (count) =>
   }));
 const wave = (phase) => (i) =>
   100 * 1.0004 ** i * (1 + 0.08 * Math.sin(i / 17 + phase));
+
+test("market metrics annualize by calendar duration and measure peak-to-trough loss", () => {
+  const rows = makeSeries(4, (index) => [100, 110, 88, 110][index]);
+  rows[0].date = "2025-01-01";
+  rows[1].date = "2025-05-01";
+  rows[2].date = "2025-09-01";
+  rows[3].date = "2026-01-01";
+  const metrics = marketMetrics(rows, "AAPL");
+  assert.ok(Math.abs(metrics.annualized - 0.1) < 1e-12);
+  assert.ok(Math.abs(metrics.maxDrawdown - 0.2) < 1e-12);
+  assert.equal(metrics.applicable, true);
+});
+
+test("market metrics use sample daily volatility and accept a genuine zero T-Bill rate", () => {
+  const rows = makeSeries(3, (index) => [100, 110, 88][index]);
+  const bills = flat(0)(3);
+  const metrics = marketMetrics(rows, "^NDX", bills);
+  const dailyDeviation = Math.sqrt((0.15 ** 2 + 0.15 ** 2) / (2 - 1));
+  const expectedVolatility = dailyDeviation * Math.sqrt(252);
+  assert.ok(Math.abs(metrics.volatility - expectedVolatility) < 1e-12);
+  assert.ok(
+    Math.abs(metrics.sharpe - (-0.05 * 252) / expectedVolatility) < 1e-12,
+  );
+  const crypto = marketMetrics(rows, "BTC-USD", bills);
+  assert.ok(
+    Math.abs(crypto.volatility / metrics.volatility - Math.sqrt(365 / 252)) <
+      1e-12,
+  );
+  assert.ok(
+    Math.abs(crypto.sharpe / metrics.sharpe - Math.sqrt(365 / 252)) < 1e-12,
+  );
+});
+
+test("market Sharpe uses prior T-Bill rates with calendar-day accrual and no future data", () => {
+  const rows = makeSeries(3, (index) => [100, 110, 88][index], "2026-11-06");
+  const bills = makeSeries(3, (index) => [5, 10, 50][index], "2026-11-06");
+  const metrics = marketMetrics(rows, "^NDX", bills);
+  const excess = [0.1 - (1.05 ** (3 / 365) - 1), -0.2 - (1.1 ** (1 / 365) - 1)];
+  const average = (excess[0] + excess[1]) / 2;
+  const deviation = Math.sqrt(
+    (excess[0] - average) ** 2 + (excess[1] - average) ** 2,
+  );
+  const expected = (average * Math.sqrt(252)) / deviation;
+  assert.ok(Math.abs(metrics.sharpe - expected) < 1e-12);
+  const changedFuture = bills.map((row, index) =>
+    index === 2 ? { ...row, close: 99 } : row,
+  );
+  assert.equal(
+    marketMetrics(rows, "^NDX", changedFuture).sharpe,
+    metrics.sharpe,
+  );
+  const withoutRate = marketMetrics(rows, "^NDX");
+  assert.equal(metrics.annualized, withoutRate.annualized);
+  assert.equal(metrics.volatility, withoutRate.volatility);
+  assert.equal(metrics.maxDrawdown, withoutRate.maxDrawdown);
+  const reversed = [...bills].reverse();
+  assert.equal(marketMetrics(rows, "^NDX", reversed).sharpe, metrics.sharpe);
+});
+
+test("market Sharpe stays unavailable without historical T-Bill coverage", () => {
+  const rows = makeSeries(3, (index) => [100, 110, 88][index]);
+  for (const bills of [[], flat(5)(3).slice(1), [{ ...rows[0], close: NaN }]]) {
+    const metrics = marketMetrics(rows, "AAPL", bills);
+    assert.equal(metrics.sharpe, null);
+    assert.ok(Number.isFinite(metrics.annualized));
+    assert.ok(Number.isFinite(metrics.volatility));
+    assert.ok(Number.isFinite(metrics.maxDrawdown));
+  }
+});
+
+test("market metrics keep flat prices, insufficient history and yield indices honest", () => {
+  const metrics = marketMetrics(flat(100)(4), "AAPL");
+  assert.equal(metrics.annualized, 0);
+  assert.equal(metrics.volatility, 0);
+  assert.equal(metrics.sharpe, null);
+  assert.equal(metrics.maxDrawdown, 0);
+  for (const rows of [[], flat(100)(1)]) {
+    const result = marketMetrics(rows, "AAPL");
+    for (const key of ["annualized", "volatility", "sharpe", "maxDrawdown"])
+      assert.equal(result[key], null);
+  }
+  for (const symbol of ["^IRX", "^FVX", "^TNX", "^TYX"]) {
+    const result = marketMetrics(makeSeries(4, wave(0)), symbol);
+    assert.equal(result.applicable, false);
+    for (const key of ["annualized", "volatility", "sharpe", "maxDrawdown"])
+      assert.equal(result[key], null);
+  }
+});
+
+test("market metrics clean unordered, duplicate and invalid prices without mutating history", () => {
+  const rows = makeSeries(4, (index) => [100, 110, 88, 110][index]);
+  const input = [
+    rows[3],
+    rows[1],
+    rows[0],
+    rows[2],
+    rows[1],
+    { ...rows[0], date: "invalid" },
+    { ...rows[0], close: 0 },
+    { ...rows[0], close: NaN },
+  ];
+  const snapshot = input.slice();
+  assert.deepEqual(marketMetrics(input, "AAPL"), marketMetrics(rows, "AAPL"));
+  assert.deepEqual(input, snapshot);
+});
 
 function reference(count) {
   return {

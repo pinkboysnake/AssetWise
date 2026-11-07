@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { compileScript, parse } from "@vue/compiler-sfc";
+import { computed, createSSRApp, markRaw, reactive, ref } from "vue";
+import { renderToString } from "@vue/server-renderer";
+import { number, percentText } from "../src/format.js";
+import { cleanRows, marketMetrics } from "../src/strategies.js";
 
 const source = readFileSync(
   new URL("../src/components/MarketWorkspace.vue", import.meta.url),
@@ -30,6 +34,223 @@ const functions = script.scriptSetupAst
 function bar(date, close) {
   return { date, open: close, high: close, low: close, close, volume: 100 };
 }
+
+test("market summary resizes vertically within bounds, persists height and resets", () => {
+  const functions = script.scriptSetupAst
+    .filter(
+      (node) =>
+        node.type === "FunctionDeclaration" &&
+        [
+          "summaryResizeLimit",
+          "startSummaryResize",
+          "moveSummaryResize",
+          "endSummaryResize",
+          "resetSummaryResize",
+          "keySummaryResize",
+        ].includes(node.id.name),
+    )
+    .map((node) => descriptor.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  const stored = new Map();
+  const state = {
+    summaryHeight: { value: 0 },
+    summaryDrag: null,
+    localStorage: {
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: (key) => stored.delete(key),
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(functions, state);
+  let captured;
+  const panel = {
+    offsetHeight: 120,
+    parentElement: {
+      offsetHeight: 600,
+      querySelector: () => ({ offsetHeight: 350 }),
+    },
+  };
+  const event = {
+    button: 0,
+    clientY: 500,
+    pointerId: 7,
+    currentTarget: {
+      parentElement: panel,
+      setPointerCapture: (value) => {
+        captured = value;
+      },
+    },
+  };
+  state.startSummaryResize(event);
+  assert.equal(captured, 7);
+  state.moveSummaryResize({ clientY: 450 });
+  assert.equal(state.summaryHeight.value, 170);
+  state.moveSummaryResize({ clientY: 0 });
+  assert.equal(state.summaryHeight.value, 270);
+  state.moveSummaryResize({ clientY: 1000 });
+  assert.equal(state.summaryHeight.value, 48);
+  state.endSummaryResize();
+  assert.equal(stored.get("assetwise.summaryHeight"), "48");
+  state.moveSummaryResize({ clientY: 450 });
+  assert.equal(state.summaryHeight.value, 48);
+  state.resetSummaryResize();
+  assert.equal(state.summaryHeight.value, 0);
+  assert.equal(stored.has("assetwise.summaryHeight"), false);
+  state.startSummaryResize({ ...event, button: 2 });
+  assert.equal(state.summaryDrag, null);
+  let prevented = false;
+  state.keySummaryResize({
+    ...event,
+    key: "ArrowUp",
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(state.summaryHeight.value, 136);
+  state.keySummaryResize({ ...event, key: "Home", preventDefault() {} });
+  assert.equal(state.summaryHeight.value, 0);
+  panel.parentElement.querySelector = () => ({ offsetHeight: 200 });
+  state.startSummaryResize(event);
+  state.moveSummaryResize({ clientY: 0 });
+  assert.equal(state.summaryHeight.value, 120);
+  assert.match(
+    descriptor.template.content,
+    /class="details-resize summary-resize"/,
+  );
+  assert.match(
+    descriptor.template.content,
+    /@pointercancel="endSummaryResize"/,
+  );
+  assert.match(descriptor.template.content, /@dblclick="resetSummaryResize"/);
+});
+
+test("market chart renders four daily metrics and updates for data, symbol and loading", async () => {
+  const declarations = script.scriptSetupAst
+    .filter(
+      (node) =>
+        node.type === "VariableDeclaration" &&
+        node.declarations.some((item) =>
+          ["chartMetrics", "marketStats"].includes(item.id.name),
+        ),
+    )
+    .map((node) => descriptor.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  const state = {
+    computed,
+    marketMetrics,
+    number,
+    percentText,
+    rows: ref([
+      bar("2025-01-01", 100),
+      bar("2025-06-01", 80),
+      bar("2026-01-01", 110),
+    ]),
+    symbol: ref("AAPL"),
+    loading: ref(false),
+    error: ref(""),
+    interval: ref("D"),
+    referenceRows: reactive({}),
+  };
+  vm.createContext(state);
+  vm.runInContext(
+    `${declarations}; Object.assign(this, { chartMetrics, marketStats });`,
+    state,
+  );
+  const stats = state.marketStats.value;
+  assert.deepEqual(
+    Array.from(stats, (stat) => stat.label),
+    ["年化收益率", "年化波动率", "夏普比率", "最大回撤"],
+  );
+  assert.equal(stats[0].display, "+10.00%");
+  assert.equal(stats[3].display, "-20.00%");
+  assert.match(stats[2].hint, /T-Bill.*\^IRX/);
+  assert.equal(stats[2].display, number(null));
+  state.interval.value = "M";
+  assert.equal(state.marketStats.value, stats);
+  state.referenceRows["^IRX"] = state.rows.value.map((row) => ({
+    ...row,
+    open: 5,
+    high: 5,
+    low: 5,
+    close: 5,
+  }));
+  const expectedSharpe = marketMetrics(
+    state.rows.value,
+    "AAPL",
+    state.referenceRows["^IRX"],
+  ).sharpe;
+  assert.equal(state.marketStats.value[2].display, number(expectedSharpe));
+  assert.ok(Number.isFinite(expectedSharpe));
+  const section = descriptor.template.content.match(
+    /<section\s+v-if="view === 'chart'"\s+class="market-summary market-performance"[\s\S]*?<\/section>/,
+  )?.[0];
+  assert.ok(section);
+  const app = createSSRApp({
+    template: section,
+    setup: () => ({ ...state, view: "chart", marketStats: state.marketStats }),
+  });
+  const html = await renderToString(app);
+  assert.equal((html.match(/<strong\b/g) || []).length, 4);
+  assert.match(html, /\+10.00%/);
+  assert.match(html, /-20.00%/);
+  state.rows.value = state.rows.value.map((row) => ({
+    ...row,
+    open: 100,
+    high: 100,
+    low: 100,
+    close: 100,
+  }));
+  assert.equal(state.marketStats.value[0].display, "+0.00%");
+  assert.equal(state.marketStats.value[1].display, "0.00%");
+  assert.equal(state.marketStats.value[2].display, number(null));
+  state.symbol.value = "^IRX";
+  assert.ok(state.marketStats.value.every((stat) => stat.display === "不适用"));
+  state.loading.value = true;
+  assert.ok(
+    state.marketStats.value.every((stat) => stat.display === number(null)),
+  );
+  state.loading.value = false;
+  state.error.value = "network unavailable";
+  assert.ok(
+    state.marketStats.value.every((stat) => stat.display === number(null)),
+  );
+});
+
+test("shared reference loader retains zero T-Bill rates and deduplicates requests", async () => {
+  const source = readFileSync(
+    new URL("../src/referenceStore.js", import.meta.url),
+    "utf8",
+  );
+  const state = {
+    referenceRows: reactive({}),
+    pending: new Set(),
+    cleanRows,
+    markRaw,
+    requests: [],
+    fetchStockData: async (code, period) => {
+      state.requests.push([code, period]);
+      return { data: { data: [bar("2026-11-05", 0), bar("2026-11-06", 5)] } };
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(
+    source
+      .slice(source.indexOf("export function loadReferenceRows"))
+      .replace(/^export /, ""),
+    state,
+  );
+  state.loadReferenceRows(["^IRX"]);
+  state.loadReferenceRows(["^IRX"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(state.requests, [["^IRX", "max"]]);
+  assert.deepEqual(
+    state.referenceRows["^IRX"].map((row) => row.close),
+    [0, 5],
+  );
+  state.loadReferenceRows(["^IRX"]);
+  assert.equal(state.requests.length, 1);
+});
 
 function workspace(overrides = {}) {
   const state = {
@@ -61,6 +282,7 @@ function workspace(overrides = {}) {
     navigator: { onLine: true },
     marketOpen: () => true,
     fetchStockQuotes: async () => ({ quotes: {} }),
+    loadReferenceRows: () => {},
     fetchStockData: async () => ({
       data: { data: [bar("2026-10-30", 101), bar("2026-11-02", 105)] },
       timestamp: "2026-11-02T15:00:00Z",
@@ -91,6 +313,8 @@ test("background refresh fetches five days and merges without losing history", a
 
 test("foreground load still requests the selected full period", async () => {
   const state = workspace();
+  const references = [];
+  state.loadReferenceRows = (codes) => references.push(...codes);
   const fetchData = state.fetchStockData;
   state.fetchStockData = async (_symbol, period) => {
     assert.equal(period, "10y");
@@ -99,6 +323,7 @@ test("foreground load still requests the selected full period", async () => {
   await state.load();
   assert.equal(state.rows.value.length, 2);
   assert.equal(state.loading.value, false);
+  assert.deepEqual(references, ["^IRX"]);
 });
 
 test("chart and strategy share the monthly range controls", () => {

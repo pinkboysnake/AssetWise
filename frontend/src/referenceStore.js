@@ -12,7 +12,9 @@ export function loadReferenceRows(codes) {
     pending.add(code);
     fetchStockData(code, "max")
       .then((response) => {
-        referenceRows[code] = markRaw(cleanRows(response.data?.data));
+        referenceRows[code] = markRaw(
+          cleanRows(response.data?.data, code === "^IRX"),
+        );
       })
       .catch(() => {})
       .finally(() => pending.delete(code));

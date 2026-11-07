@@ -1,3 +1,5 @@
+import { mean, sampleStandardDeviation } from "simple-statistics";
+
 // 回测口径：按收盘价成交，每笔买卖收手续费；资金类策略以 1 万元起始，空仓现金按美债13周收益率计息
 const CAPITAL = 10000;
 export const FEE_RATE = 0.001;
@@ -44,13 +46,13 @@ export function referenceSymbols(symbol) {
   return codes;
 }
 
-export function cleanRows(list) {
+export function cleanRows(list, allowNonPositive = false) {
   const unique = new Map();
   for (const row of list || []) {
     if (
       /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
       [row.open, row.high, row.low, row.close].every(Number.isFinite) &&
-      row.close > 0
+      (allowNonPositive || row.close > 0)
     )
       unique.set(row.date, row);
   }
@@ -73,6 +75,56 @@ const yuan = (value) =>
 const tone = (value) => ((value || 0) >= 0 ? "positive" : "negative");
 const dayGap = (from, to) =>
   Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS);
+
+export function marketMetrics(series, symbol = "", treasuryRows = []) {
+  const metrics = {
+    annualized: null,
+    volatility: null,
+    sharpe: null,
+    maxDrawdown: null,
+    applicable: !isYield(symbol),
+  };
+  if (!metrics.applicable) return metrics;
+  const rows = cleanRows(series);
+  if (rows.length < 2) return metrics;
+  const days = dayGap(rows[0].date, rows.at(-1).date);
+  if (!(days > 0)) return metrics;
+  const annualized = (rows.at(-1).close / rows[0].close) ** (365 / days) - 1;
+  metrics.annualized = Number.isFinite(annualized) ? annualized : null;
+  let peak = rows[0].close;
+  let maxDrawdown = 0;
+  const returns = [];
+  for (let index = 1; index < rows.length; index++) {
+    const close = rows[index].close;
+    peak = Math.max(peak, close);
+    maxDrawdown = Math.max(maxDrawdown, 1 - close / peak);
+    returns.push(close / rows[index - 1].close - 1);
+  }
+  metrics.maxDrawdown = maxDrawdown;
+  if (returns.length < 2 || !returns.every(Number.isFinite)) return metrics;
+  const periodsPerYear = symbol.endsWith("-USD") ? 365 : 252;
+  const volatility =
+    sampleStandardDeviation(returns) * Math.sqrt(periodsPerYear);
+  metrics.volatility = Number.isFinite(volatility) ? volatility : null;
+  const dates = rows.map((row) => row.date);
+  const bills = align(dates, cleanRows(treasuryRows, true));
+  if (bills.slice(0, -1).some((value) => value === null || value <= -100))
+    return metrics;
+  const growth = cashGrowth(dates, bills);
+  const excessReturns = returns.map(
+    (value, index) => value - (growth[index + 1] - 1),
+  );
+  if (!excessReturns.every(Number.isFinite)) return metrics;
+  const excessVolatility =
+    sampleStandardDeviation(excessReturns) * Math.sqrt(periodsPerYear);
+  const sharpe =
+    volatility > 0 && excessVolatility > 0
+      ? (mean(excessReturns) * periodsPerYear) / excessVolatility
+      : null;
+  metrics.sharpe = Number.isFinite(sharpe) ? sharpe : null;
+  return metrics;
+}
+
 const monthStart = (dates, i) =>
   i > 0 && dates[i].slice(0, 7) !== dates[i - 1].slice(0, 7);
 const quarterStart = (dates, i) =>

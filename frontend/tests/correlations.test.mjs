@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { compileScript, parse } from "@vue/compiler-sfc";
-import { isReactive, markRaw, ref } from "vue";
+import { createSSRApp, isReactive, markRaw, ref } from "vue";
+import { renderToString } from "@vue/server-renderer";
 import {
   CORRELATION_ASSETS,
   CORRELATION_BASES,
@@ -22,6 +23,59 @@ const series = (
   values,
   dates = ["2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05"],
 ) => values.map((close, index) => ({ date: dates[index], close }));
+
+test("scatter axes show only midpoint values while preserving every grid line", async () => {
+  const source = readFileSync(
+    new URL("../src/components/CorrelationView.vue", import.meta.url),
+    "utf8",
+  );
+  const { descriptor } = parse(source);
+  const script = compileScript(descriptor, { id: "correlation-ticks-test" });
+  const declarations = script.scriptSetupAst.filter(
+    (node) =>
+      node.type === "VariableDeclaration" &&
+      node.declarations.some((declaration) =>
+        ["ticks", "xOf", "yOf", "yExtent", "percent", "yFormat"].includes(
+          declaration.id.name,
+        ),
+      ),
+  );
+  const state = { xExtent: { value: 0.02 } };
+  vm.createContext(state);
+  vm.runInContext(
+    declarations
+      .map((node) => descriptor.scriptSetup.content.slice(node.start, node.end))
+      .join("\n") +
+      "\nObject.assign(this, { ticks, xOf, yOf, yExtent, yFormat });",
+    state,
+  );
+  const grid = descriptor.template.content.match(
+    /<g v-for="tick in ticks"[\s\S]*?<\/g>/,
+  )?.[0];
+  assert.ok(grid);
+  for (const [xMeasure, yMeasure, expected] of [
+    ["return", "return", ["0.00%", "0.00%"]],
+    ["return", "yield-change", ["0.00%", "0.0 bp"]],
+    ["yield-change", "return", ["0.0 bp", "0.00%"]],
+  ]) {
+    const app = createSSRApp({
+      template: `<svg>${grid}</svg>`,
+      setup: () => ({
+        ...state,
+        xExtent: state.xExtent.value,
+        baseline: { measure: xMeasure },
+        asset: { measure: yMeasure, extent: 0.04 },
+      }),
+    });
+    const html = await renderToString(app);
+    const labels = [...html.matchAll(/<text\b[^>]*>(.*?)<\/text>/gs)];
+    assert.deepEqual(
+      labels.map((match) => match[1].trim()),
+      expected,
+    );
+    assert.equal((html.match(/<line\b/g) || []).length, 10);
+  }
+});
 
 test("labels correlation strength at the requested positive boundaries without rounding", () => {
   for (const [value, label] of [

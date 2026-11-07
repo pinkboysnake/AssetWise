@@ -440,10 +440,16 @@ onBeforeUnmount(() => {
                 :y2="yOf(tick * yExtent(asset), asset)"
                 :class="{ 'zero-line': tick === 0 }"
               />
-              <text :x="xOf(tick * xExtent)" y="216" text-anchor="middle">
+              <text
+                v-if="tick === 0"
+                :x="xOf(tick * xExtent)"
+                y="216"
+                text-anchor="middle"
+              >
                 {{ yFormat(tick * xExtent, baseline) }}
               </text>
               <text
+                v-if="tick === 0"
                 x="49"
                 :y="yOf(tick * yExtent(asset), asset) + 3"
                 text-anchor="end"

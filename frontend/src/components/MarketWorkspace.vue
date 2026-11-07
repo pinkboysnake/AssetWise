@@ -49,6 +49,8 @@ import { getStoredUser, logout } from "../api/authService";
 import { compact, number, percentText, price, signed, ticker } from "../format";
 import { SYMBOL_NAMES as names, isValidSymbol } from "../symbols";
 import { DEFAULT_THEME, THEME_OPTIONS } from "../theme";
+import { marketMetrics } from "../strategies";
+import { loadReferenceRows, referenceRows } from "../referenceStore";
 
 const symbol = ref("^NDX");
 const period = ref("1y");
@@ -143,6 +145,61 @@ const detailsHeight = ref(
   Number(localStorage.getItem("assetwise.detailsHeight")) || 0,
 );
 let detailsDrag = null;
+const summaryHeight = ref(
+  Number(localStorage.getItem("assetwise.summaryHeight")) || 0,
+);
+let summaryDrag = null;
+function summaryResizeLimit(panel) {
+  const chartHeight =
+    panel.parentElement.querySelector(".chart-surface")?.offsetHeight || 0;
+  return Math.max(
+    48,
+    Math.min(
+      panel.offsetHeight + chartHeight - 200,
+      Math.floor(panel.parentElement.offsetHeight * 0.45),
+    ),
+  );
+}
+function startSummaryResize(event) {
+  if (event.button !== 0) return;
+  const panel = event.currentTarget.parentElement;
+  summaryDrag = {
+    y: event.clientY,
+    height: panel.offsetHeight,
+    max: summaryResizeLimit(panel),
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+function moveSummaryResize(event) {
+  if (!summaryDrag) return;
+  const next = summaryDrag.height + summaryDrag.y - event.clientY;
+  summaryHeight.value = Math.round(
+    Math.min(Math.max(next, 48), summaryDrag.max),
+  );
+}
+function endSummaryResize() {
+  if (!summaryDrag) return;
+  summaryDrag = null;
+  localStorage.setItem("assetwise.summaryHeight", String(summaryHeight.value));
+}
+function resetSummaryResize() {
+  summaryDrag = null;
+  summaryHeight.value = 0;
+  localStorage.removeItem("assetwise.summaryHeight");
+}
+function keySummaryResize(event) {
+  if (event.key === "Home") {
+    event.preventDefault();
+    resetSummaryResize();
+    return;
+  }
+  if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+  event.preventDefault();
+  const panel = event.currentTarget.parentElement;
+  const next = panel.offsetHeight + (event.key === "ArrowUp" ? 16 : -16);
+  summaryHeight.value = Math.min(Math.max(next, 48), summaryResizeLimit(panel));
+  localStorage.setItem("assetwise.summaryHeight", String(summaryHeight.value));
+}
 const sidebarWidth = ref(
   Number(localStorage.getItem("assetwise.sidebarWidth")) || 0,
 );
@@ -311,6 +368,67 @@ const rangeHigh = computed(() =>
 const rangeLow = computed(() =>
   rows.value.length ? Math.min(...rows.value.map((row) => row.low)) : null,
 );
+const chartMetrics = computed(() =>
+  marketMetrics(rows.value, symbol.value, referenceRows["^IRX"]),
+);
+const marketStats = computed(() => {
+  const metrics = chartMetrics.value;
+  const periodsPerYear = symbol.value.endsWith("-USD") ? 365 : 252;
+  return [
+    {
+      key: "annualized",
+      label: "年化收益率",
+      hint: "所选区间收盘价复合年化收益，按实际天数折算；不含分红、费用，短期年化可能放大收益",
+    },
+    {
+      key: "volatility",
+      label: "年化波动率",
+      hint: `日收益率的样本标准差，按每年 ${periodsPerYear} 个交易日年化`,
+    },
+    {
+      key: "sharpe",
+      label: "夏普比率",
+      hint: `日超额收益率均值除以其样本标准差，按每年 ${periodsPerYear} 个交易日年化；无风险资产为美国13周 T-Bill（^IRX），按同期历史收益率和实际跨日天数计息；参考数据缺失或零波动时不计算`,
+    },
+    {
+      key: "maxDrawdown",
+      label: "最大回撤",
+      hint: "所选区间日收盘价从历史高点到后续低点的最大跌幅",
+    },
+  ].map((stat) => {
+    const value = loading.value || error.value ? null : metrics[stat.key];
+    const applicable = loading.value || error.value || metrics.applicable;
+    const available = Number.isFinite(value);
+    const display = !applicable
+      ? "不适用"
+      : !available
+        ? number(null)
+        : stat.key === "sharpe"
+          ? number(value)
+          : stat.key === "annualized"
+            ? percentText(value)
+            : `${value > 0 && stat.key === "maxDrawdown" ? "-" : ""}${number(value * 100)}%`;
+    const className = !available
+      ? ""
+      : stat.key === "maxDrawdown"
+        ? value > 0
+          ? "negative"
+          : ""
+        : stat.key === "annualized" || stat.key === "sharpe"
+          ? value >= 0
+            ? "positive"
+            : "negative"
+          : "";
+    return {
+      ...stat,
+      display,
+      className,
+      hint: applicable
+        ? stat.hint
+        : "美债收益率指数不是投资价格，不适用价格收益与风险指标",
+    };
+  });
+});
 const intervalName = computed(
   () => ({ D: "日线", W: "周线", M: "月线" })[interval.value],
 );
@@ -403,6 +521,7 @@ function recordRefreshFailure(message, retryAfter = 0) {
 async function load(background = false, force = false) {
   // 前台加载中不启动后台刷新，否则会作废前台请求导致 loading 卡住
   if (background && loading.value) return;
+  if (!background) loadReferenceRows(["^IRX"]);
   const current = ++requestId;
   const selected = symbol.value;
   const preserving = background || (force && rows.value.length > 0);
@@ -1320,26 +1439,73 @@ onUnmounted(() => {
           </div>
           <ClockLabel class="range-clock" />
         </div>
-        <section class="market-summary">
-          <div>
-            <span>最新交易日</span><strong>{{ latest?.date || "—" }}</strong>
+        <div
+          class="market-summary-panel"
+          :class="{ resizable: view === 'chart' }"
+          :style="
+            view === 'chart' && summaryHeight
+              ? { height: `${summaryHeight}px` }
+              : {}
+          "
+        >
+          <div
+            v-if="view === 'chart'"
+            class="details-resize summary-resize"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="调整行情指标面板高度"
+            aria-controls="market-summary-content"
+            :aria-valuenow="summaryHeight || undefined"
+            :aria-valuemin="48"
+            tabindex="0"
+            title="上下拖动调整高度，双击恢复默认"
+            @pointerdown="startSummaryResize"
+            @pointermove="moveSummaryResize"
+            @pointerup="endSummaryResize"
+            @pointercancel="endSummaryResize"
+            @lostpointercapture="endSummaryResize"
+            @dblclick="resetSummaryResize"
+            @keydown="keySummaryResize"
+          ></div>
+          <div id="market-summary-content" class="market-summary-content">
+            <section
+              v-if="view === 'chart'"
+              class="market-summary market-performance"
+              aria-label="当前标的区间收益与风险指标"
+              :aria-busy="loading"
+            >
+              <div
+                v-for="stat in marketStats"
+                :key="stat.key"
+                :title="stat.hint"
+              >
+                <span>{{ stat.label }}</span>
+                <strong :class="stat.className">{{ stat.display }}</strong>
+              </div>
+            </section>
+            <section class="market-summary">
+              <div>
+                <span>最新交易日</span
+                ><strong>{{ latest?.date || "—" }}</strong>
+              </div>
+              <div>
+                <span>当日开盘</span><strong>{{ price(latest?.open) }}</strong>
+              </div>
+              <div>
+                <span>区间最高</span
+                ><strong class="positive">{{ price(rangeHigh) }}</strong>
+              </div>
+              <div>
+                <span>区间最低</span
+                ><strong class="negative">{{ price(rangeLow) }}</strong>
+              </div>
+              <div>
+                <span>当日成交量</span
+                ><strong>{{ compact(latest?.volume) }}</strong>
+              </div>
+            </section>
           </div>
-          <div>
-            <span>当日开盘</span><strong>{{ price(latest?.open) }}</strong>
-          </div>
-          <div>
-            <span>区间最高</span
-            ><strong class="positive">{{ price(rangeHigh) }}</strong>
-          </div>
-          <div>
-            <span>区间最低</span
-            ><strong class="negative">{{ price(rangeLow) }}</strong>
-          </div>
-          <div>
-            <span>当日成交量</span
-            ><strong>{{ compact(latest?.volume) }}</strong>
-          </div>
-        </section>
+        </div>
       </main>
 
       <button
