@@ -1748,6 +1748,8 @@ function nas100AggressiveCard(ctx) {
     return: null,
     annualized: null,
     profit: null,
+    buys: [],
+    sells: [],
     latest: {
       type: "info",
       text: "💡 适合50万+资金 · 风险承受能力强 · 追求最大收益"
@@ -1782,6 +1784,8 @@ function nas100BalancedCard(ctx) {
     return: null,
     annualized: null,
     profit: null,
+    buys: [],
+    sells: [],
     latest: {
       type: "info",
       text: "💡 适合20-50万资金 · 最平衡的方案 · 普通投资者首选 · 预期年化19.5%-20.5%"
@@ -1816,6 +1820,8 @@ function nas100ConservativeCard(ctx) {
     return: null,
     annualized: null,
     profit: null,
+    buys: [],
+    sells: [],
     latest: {
       type: "info",
       text: "💡 适合10-20万资金 · 保守投资者首选 · 风险最低 · 预期年化19%-19.5%"
@@ -1850,6 +1856,8 @@ function nas100ProfessionalCard(ctx) {
     return: null,
     annualized: null,
     profit: null,
+    buys: [],
+    sells: [],
     latest: {
       type: "info",
       text: "💡 适合100万+资金 · 专业投资者 · 高风险高收益 · 预期年化20%-23%"
