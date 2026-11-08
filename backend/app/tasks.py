@@ -26,9 +26,12 @@ SPARK_BATCH = 20  # Yahoo spark 单次最多 20 个标的
 LIVE_TTL = 2
 MAX_CLOSED_TTL = 60
 MARKET_DELAY_MINUTES = 20
-CORRELATION_SYMBOLS = ("GLD", "^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB", "BZ=F")
+CORRELATION_SYMBOLS = (
+    "GLD", "^GSPC", "^NDX", "BTC-USD", "^IRX", "DX-Y.NYB", "BZ=F",
+    "ETH-USD", "SOL-USD", "HYPE32196-USD", "PEPE24478-USD", "DOGE-USD",
+)
 CORRELATION_TTL = 300
-CORRELATION_CACHE_KEY = "correlation:history:20y:v1"
+CORRELATION_CACHE_KEY = "correlation:history:20y:v2"
 # =X 外汇，=F 期货（如 CL=F WTI 原油）
 SYMBOL_PATTERN = re.compile(r"\^?[A-Z0-9][A-Z0-9.-]{0,14}(?:=[XF])?")
 MAX_SYMBOL_LENGTH = 16  # 数据库 symbol 列长度

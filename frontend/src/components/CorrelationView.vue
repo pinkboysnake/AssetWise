@@ -8,13 +8,17 @@ import {
 } from "lucide-vue-next";
 import { fetchCorrelationHistory } from "../api/stockService";
 import {
+  BTC_SYMBOL,
   CORRELATION_BASES,
   CORRELATION_PERIODS,
+  CRYPTO_CORRELATION_ASSETS,
   GOLD_SYMBOL,
   createCorrelationAnalysis,
   correlationStrength,
   rankCorrelations,
 } from "../correlations";
+
+const LOADED_ASSETS = [...CORRELATION_BASES, ...CRYPTO_CORRELATION_ASSETS];
 
 const months = ref(12);
 const baselineSymbol = ref(GOLD_SYMBOL);
@@ -59,8 +63,24 @@ const matrix = computed(() =>
 const rankedMatrix = computed(() =>
   rankCorrelations(matrix.value, months.value),
 );
-const comparisons = computed(() =>
-  rankedMatrix.value.map((asset) => {
+const cryptoMatrix = computed(() =>
+  baselineSymbol.value !== BTC_SYMBOL
+    ? []
+    : rankCorrelations(
+        CRYPTO_CORRELATION_ASSETS.map((asset) => ({
+          ...asset,
+          error: errors.value[BTC_SYMBOL] || errors.value[asset.symbol] || "",
+          windows: CORRELATION_PERIODS.map((period) => ({
+            months: period.months,
+            periodLabel: period.label,
+            ...analysis.value.compare(BTC_SYMBOL, asset.symbol, period.months),
+          })),
+        })),
+        months.value,
+      ),
+);
+const plotItems = (assets) =>
+  assets.map((asset) => {
     const window = asset.windows.find(
       (window) => window.months === months.value,
     );
@@ -72,10 +92,11 @@ const comparisons = computed(() =>
         asset.measure === "yield-change" ? 1 : 0.005,
       ),
     };
-  }),
-);
-const xExtent = computed(() =>
-  comparisons.value.reduce(
+  });
+const plotGroup = (key, items) => ({
+  key,
+  items,
+  xExtent: items.reduce(
     (extent, asset) =>
       asset.points.reduce(
         (maximum, point) => Math.max(maximum, Math.abs(point.x) * 1.12),
@@ -83,10 +104,17 @@ const xExtent = computed(() =>
       ),
     baseline.value.measure === "yield-change" ? 1 : 0.005,
   ),
-);
+});
+// 加密货币组先渲染其相关系数表，再渲染散点图，整体位于页面最下方
+const plotGroups = computed(() => {
+  const groups = [plotGroup("assets", plotItems(rankedMatrix.value))];
+  if (cryptoMatrix.value.length)
+    groups.push(plotGroup("crypto", plotItems(cryptoMatrix.value)));
+  return groups;
+});
 const yExtent = (asset) => asset.extent;
 const ticks = [-1, -0.5, 0, 0.5, 1];
-const xOf = (value) => 57 + (value / xExtent.value + 1) * 173;
+const xOf = (value, extent) => 57 + (value / extent + 1) * 173;
 const yOf = (value, asset) => 16 + (1 - value / yExtent(asset)) * 92;
 const fixed = (value) =>
   Number.isFinite(value) ? `${value > 0 ? "+" : ""}${value.toFixed(3)}` : "--";
@@ -118,7 +146,7 @@ async function load() {
     if (current !== requestId) return;
     const nextHistory = {};
     const nextErrors = {};
-    for (const asset of CORRELATION_BASES) {
+    for (const asset of LOADED_ASSETS) {
       const rows = response.history?.[asset.symbol];
       if (
         Array.isArray(rows) &&
@@ -140,7 +168,7 @@ async function load() {
   } catch (failure) {
     if (current !== requestId) return;
     errors.value = Object.fromEntries(
-      CORRELATION_BASES.map((asset) => [asset.symbol, failure.message]),
+      LOADED_ASSETS.map((asset) => [asset.symbol, failure.message]),
     );
   } finally {
     if (current === requestId) loading.value = false;
@@ -364,166 +392,228 @@ onBeforeUnmount(() => {
 
     <div v-if="loading" class="correlation-loading" role="status">
       <LoaderCircle :size="17" class="spinning" />正在获取{{
-        CORRELATION_BASES.length
+        LOADED_ASSETS.length
       }}个标的的历史日线
     </div>
 
-    <div class="correlation-plots">
-      <article
-        v-for="(asset, index) in comparisons"
-        :key="asset.symbol"
-        class="correlation-plot"
-      >
-        <header class="plot-heading">
-          <div>
-            <h2>
-              <span
-                class="asset-dot"
-                :style="{ background: asset.color }"
-              ></span
-              >{{ asset.label }}
-            </h2>
-            <span
-              >{{ asset.symbol
-              }}<template v-if="asset.measure === 'yield-change'">
-                · 13周（约3个月）美债收益率</template
-              ></span
-            >
-          </div>
-          <div class="plot-coefficient">
-            <small>Pearson r</small
-            ><strong>{{
-              loading || asset.error ? "--" : fixed(asset.coefficient)
-            }}</strong>
-            <span
-              class="correlation-strength"
-              :class="{
-                positive: !loading && !asset.error && asset.coefficient > 0,
-                negative: !loading && !asset.error && asset.coefficient < 0,
-              }"
-              >{{
-                loading || asset.error
-                  ? ""
-                  : correlationStrength(asset.coefficient)
-              }}</span
-            >
-          </div>
-        </header>
-        <div class="scatter-frame">
-          <svg
-            viewBox="0 0 440 250"
-            role="img"
-            :aria-label="`${baseline.label}${yLabel(baseline)}与${asset.label}${yLabel(asset)}散点图`"
+    <template v-for="group in plotGroups" :key="group.key">
+      <template v-if="group.key === 'crypto'">
+        <h2 class="correlation-section-heading">
+          比特币与主流加密货币的相关系数<span
+            >按{{ selectedPeriod }}降序 · 上市不足所选区间时按已有数据计算</span
           >
-            <title>
-              {{ baseline.label }} {{ baseline.short }} 与{{ asset.label }}：{{
-                loading ? "加载中" : tooltip(asset, asset)
-              }}
-            </title>
-            <defs>
-              <clipPath :id="`correlation-clip-${index}`">
-                <rect x="57" y="16" width="346" height="184" />
-              </clipPath>
-            </defs>
-            <g v-for="tick in ticks" :key="tick" class="scatter-grid">
-              <line
-                :x1="xOf(tick * xExtent)"
-                y1="16"
-                :x2="xOf(tick * xExtent)"
-                y2="200"
-                :class="{ 'zero-line': tick === 0 }"
-              />
-              <line
-                x1="57"
-                :y1="yOf(tick * yExtent(asset), asset)"
-                x2="403"
-                :y2="yOf(tick * yExtent(asset), asset)"
-                :class="{ 'zero-line': tick === 0 }"
-              />
-              <text
-                v-if="tick === 0"
-                :x="xOf(tick * xExtent)"
-                y="216"
-                text-anchor="middle"
-              >
-                {{ yFormat(tick * xExtent, baseline) }}
-              </text>
-              <text
-                v-if="tick === 0"
-                x="49"
-                :y="yOf(tick * yExtent(asset), asset) + 3"
-                text-anchor="end"
-              >
-                {{ yFormat(tick * yExtent(asset), asset) }}
-              </text>
-            </g>
-            <text x="57" y="10" class="axis-label">
-              {{ asset.short }} {{ yLabel(asset) }}
-            </text>
-            <text x="230" y="240" text-anchor="middle" class="axis-label">
-              {{ baseline.label }} {{ baseline.short }} {{ yLabel(baseline) }}
-            </text>
-            <g
-              v-if="!loading && !asset.error"
-              :clip-path="`url(#correlation-clip-${index})`"
-            >
-              <circle
-                v-for="point in asset.points"
-                :key="point.date"
-                :cx="xOf(point.x)"
-                :cy="yOf(point.y, asset)"
-                r="2.5"
-                :fill="asset.color"
-                class="scatter-point"
-              >
-                <title>
-                  {{ point.previous }} → {{ point.date }}&#10;{{
-                    baseline.label
-                  }}
-                  {{ yFormat(point.x, baseline) }}&#10;{{ asset.label }}
-                  {{ yFormat(point.y, asset) }}
-                </title>
-              </circle>
-              <line
-                v-if="asset.regression"
-                :x1="xOf(-xExtent)"
-                :y1="
-                  yOf(asset.regression.b - asset.regression.m * xExtent, asset)
-                "
-                :x2="xOf(xExtent)"
-                :y2="
-                  yOf(asset.regression.b + asset.regression.m * xExtent, asset)
-                "
-                :stroke="asset.color"
-                class="regression-line"
-              />
-            </g>
-          </svg>
-          <div
-            v-if="loading || asset.error || asset.coefficient === null"
-            class="scatter-message"
-            :role="asset.error ? 'alert' : 'status'"
-          >
-            <LoaderCircle v-if="loading" :size="20" class="spinning" />
-            <template v-else
-              ><AlertCircle v-if="asset.error" :size="18" /><span>{{
-                asset.error || asset.reason
-              }}</span></template
-            >
-          </div>
+        </h2>
+        <div class="correlation-matrix-scroll">
+          <table class="correlation-matrix period-matrix">
+            <caption class="sr-only">
+              比特币与ETH、SOL、HYPE、PEPE、DOGE在{{
+                CORRELATION_PERIODS.length
+              }}个时间范围的相关系数
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">资产 / 比特币 BTC</th>
+                <th
+                  v-for="period in CORRELATION_PERIODS"
+                  :key="period.months"
+                  scope="col"
+                  :class="{ 'active-period': months === period.months }"
+                >
+                  {{ period.label }}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="asset in cryptoMatrix" :key="asset.symbol">
+                <th scope="row">
+                  <span
+                    class="asset-dot"
+                    :style="{ background: asset.color }"
+                  ></span
+                  >{{ asset.label }}<small>{{ asset.short }}</small>
+                </th>
+                <td
+                  v-for="window in asset.windows"
+                  :key="window.months"
+                  :class="{ 'active-period': months === window.months }"
+                >
+                  <button
+                    :style="
+                      loading || asset.error ? {} : cellStyle(window.coefficient)
+                    "
+                    :title="tooltip(asset, window)"
+                    :aria-label="`${asset.label}，${window.periodLabel}，${loading ? '加载中' : tooltip(asset, window)}`"
+                    @click="months = window.months"
+                  >
+                    <span v-if="loading" class="correlation-placeholder"></span>
+                    <span v-else-if="asset.error" class="unavailable"
+                      >不可用</span
+                    >
+                    <span v-else>{{ fixed(window.coefficient) }}</span>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-        <footer class="plot-footer">
-          <span
-            >{{
-              loading || asset.error ? "--" : asset.count
-            }}
-            个共同交易日样本</span
-          ><span v-if="!loading && !asset.error && asset.start"
-            >{{ asset.start }} 至 {{ asset.end }}</span
-          >
-        </footer>
-      </article>
-    </div>
+      </template>
+      <div class="correlation-plots">
+        <article
+          v-for="(asset, index) in group.items"
+          :key="asset.symbol"
+          class="correlation-plot"
+        >
+          <header class="plot-heading">
+            <div>
+              <h2>
+                <span
+                  class="asset-dot"
+                  :style="{ background: asset.color }"
+                ></span
+                >{{ asset.label }}
+              </h2>
+              <span
+                >{{ asset.symbol
+                }}<template v-if="asset.measure === 'yield-change'">
+                  · 13周（约3个月）美债收益率</template
+                ></span
+              >
+            </div>
+            <div class="plot-coefficient">
+              <small>Pearson r</small
+              ><strong>{{
+                loading || asset.error ? "--" : fixed(asset.coefficient)
+              }}</strong>
+              <span
+                class="correlation-strength"
+                :class="{
+                  positive: !loading && !asset.error && asset.coefficient > 0,
+                  negative: !loading && !asset.error && asset.coefficient < 0,
+                }"
+                >{{
+                  loading || asset.error
+                    ? ""
+                    : correlationStrength(asset.coefficient)
+                }}</span
+              >
+            </div>
+          </header>
+          <div class="scatter-frame">
+            <svg
+              viewBox="0 0 440 250"
+              role="img"
+              :aria-label="`${baseline.label}${yLabel(baseline)}与${asset.label}${yLabel(asset)}散点图`"
+            >
+              <title>
+                {{ baseline.label }} {{ baseline.short }} 与{{ asset.label }}：{{
+                  loading ? "加载中" : tooltip(asset, asset)
+                }}
+              </title>
+              <defs>
+                <clipPath :id="`correlation-clip-${group.key}-${index}`">
+                  <rect x="57" y="16" width="346" height="184" />
+                </clipPath>
+              </defs>
+              <g v-for="tick in ticks" :key="tick" class="scatter-grid">
+                <line
+                  :x1="xOf(tick * group.xExtent, group.xExtent)"
+                  y1="16"
+                  :x2="xOf(tick * group.xExtent, group.xExtent)"
+                  y2="200"
+                  :class="{ 'zero-line': tick === 0 }"
+                />
+                <line
+                  x1="57"
+                  :y1="yOf(tick * yExtent(asset), asset)"
+                  x2="403"
+                  :y2="yOf(tick * yExtent(asset), asset)"
+                  :class="{ 'zero-line': tick === 0 }"
+                />
+                <text
+                  v-if="tick === 0"
+                  :x="xOf(tick * group.xExtent, group.xExtent)"
+                  y="216"
+                  text-anchor="middle"
+                >
+                  {{ yFormat(tick * group.xExtent, baseline) }}
+                </text>
+                <text
+                  v-if="tick === 0"
+                  x="49"
+                  :y="yOf(tick * yExtent(asset), asset) + 3"
+                  text-anchor="end"
+                >
+                  {{ yFormat(tick * yExtent(asset), asset) }}
+                </text>
+              </g>
+              <text x="57" y="10" class="axis-label">
+                {{ asset.short }} {{ yLabel(asset) }}
+              </text>
+              <text x="230" y="240" text-anchor="middle" class="axis-label">
+                {{ baseline.label }} {{ baseline.short }} {{ yLabel(baseline) }}
+              </text>
+              <g
+                v-if="!loading && !asset.error"
+                :clip-path="`url(#correlation-clip-${group.key}-${index})`"
+              >
+                <circle
+                  v-for="point in asset.points"
+                  :key="point.date"
+                  :cx="xOf(point.x, group.xExtent)"
+                  :cy="yOf(point.y, asset)"
+                  r="2.5"
+                  :fill="asset.color"
+                  class="scatter-point"
+                >
+                  <title>
+                    {{ point.previous }} → {{ point.date }}&#10;{{
+                      baseline.label
+                    }}
+                    {{ yFormat(point.x, baseline) }}&#10;{{ asset.label }}
+                    {{ yFormat(point.y, asset) }}
+                  </title>
+                </circle>
+                <line
+                  v-if="asset.regression"
+                  :x1="xOf(-group.xExtent, group.xExtent)"
+                  :y1="
+                    yOf(asset.regression.b - asset.regression.m * group.xExtent, asset)
+                  "
+                  :x2="xOf(group.xExtent, group.xExtent)"
+                  :y2="
+                    yOf(asset.regression.b + asset.regression.m * group.xExtent, asset)
+                  "
+                  :stroke="asset.color"
+                  class="regression-line"
+                />
+              </g>
+            </svg>
+            <div
+              v-if="loading || asset.error || asset.coefficient === null"
+              class="scatter-message"
+              :role="asset.error ? 'alert' : 'status'"
+            >
+              <LoaderCircle v-if="loading" :size="20" class="spinning" />
+              <template v-else
+                ><AlertCircle v-if="asset.error" :size="18" /><span>{{
+                  asset.error || asset.reason
+                }}</span></template
+              >
+            </div>
+          </div>
+          <footer class="plot-footer">
+            <span
+              >{{
+                loading || asset.error ? "--" : asset.count
+              }}
+              个共同交易日样本</span
+            ><span v-if="!loading && !asset.error && asset.start"
+              >{{ asset.start }} 至 {{ asset.end }}</span
+            >
+          </footer>
+        </article>
+      </div>
+    </template>
     <footer class="correlation-source">
       数据源 Yahoo Finance · 黄金与价格资产：日收益率 ·
       美债：^IRX，13周（约3个月）收益率日变动（bp） · 美元：DXY 指数 ·

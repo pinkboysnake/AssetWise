@@ -19,6 +19,24 @@ export const CORRELATION_BASES = [
   { symbol: GOLD_SYMBOL, label: "黄金", short: "GLD", color: "#d3b86a" },
   ...CORRELATION_ASSETS,
 ];
+export const BTC_SYMBOL = "BTC-USD";
+// 仅在以比特币为基准时展示的加密货币
+export const CRYPTO_CORRELATION_ASSETS = [
+  { symbol: "ETH-USD", label: "以太坊", short: "ETH", color: "#7b8cde" },
+  { symbol: "SOL-USD", label: "Solana", short: "SOL", color: "#9b6ef3" },
+  {
+    symbol: "HYPE32196-USD",
+    label: "Hyperliquid",
+    short: "HYPE",
+    color: "#50d2c1",
+  },
+  { symbol: "PEPE24478-USD", label: "Pepe", short: "PEPE", color: "#4c9a3f" },
+  { symbol: "DOGE-USD", label: "狗狗币", short: "DOGE", color: "#c2a633" },
+];
+const ALL_CORRELATION_ASSETS = [
+  ...CORRELATION_BASES,
+  ...CRYPTO_CORRELATION_ASSETS,
+];
 export const CORRELATION_PERIODS = [
   { months: 1, label: "1个月" },
   { months: 3, label: "3个月" },
@@ -103,7 +121,7 @@ export function correlationMatrix(
 
 export function createCorrelationAnalysis(history, asOf = new Date()) {
   const closes = new Map(
-    CORRELATION_BASES.map((asset) => [
+    ALL_CORRELATION_ASSETS.map((asset) => [
       asset.symbol,
       closeByDate(
         history[asset.symbol] || [],
@@ -125,10 +143,10 @@ export function createCorrelationAnalysis(history, asOf = new Date()) {
             closes.get(assetSymbol) || new Map(),
             asOf,
             {
-              xMeasure: CORRELATION_BASES.find(
+              xMeasure: ALL_CORRELATION_ASSETS.find(
                 (asset) => asset.symbol === baseSymbol,
               )?.measure,
-              yMeasure: CORRELATION_BASES.find(
+              yMeasure: ALL_CORRELATION_ASSETS.find(
                 (asset) => asset.symbol === assetSymbol,
               )?.measure,
             },
