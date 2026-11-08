@@ -1316,6 +1316,426 @@ function maDcaCard(ctx, name, tag, period) {
   };
 }
 
+// 周线上收盘低于 120 均线的周定投 100 元，回到均线上方停止
+function weeklyMaDcaCard(ctx, name, tag, period) {
+  const { series, start, dates, closes } = ctx;
+  
+  // 聚合成周线数据
+  const weeklyDates = [];
+  const weeklyCloses = [];
+  let currentWeekStart = null;
+  let currentWeekClose = null;
+  let currentWeekDate = null;
+  
+  for (let i = 0; i < dates.length; i++) {
+    const date = dates[i];
+    const year = parseInt(date.slice(0, 4));
+    const month = parseInt(date.slice(5, 7));
+    const day = parseInt(date.slice(8, 10));
+    const d = new Date(year, month - 1, day);
+    const dayOfWeek = d.getDay();
+    
+    if (currentWeekStart === null) {
+      currentWeekStart = i;
+      currentWeekClose = closes[i];
+      currentWeekDate = date;
+    } else {
+      currentWeekClose = closes[i];
+    }
+    
+    // 周五或最后一天作为周线的收盘
+    if (dayOfWeek === 5 || i === dates.length - 1) {
+      weeklyDates.push(currentWeekDate);
+      weeklyCloses.push(currentWeekClose);
+      currentWeekStart = null;
+    }
+  }
+  
+  if (weeklyCloses.length < period) return null;
+  
+  // 计算周线均线
+  const average = sma(weeklyCloses, period);
+  
+  // 找到对应的周线数据在全数据中的位置
+  const startWeekIndex = weeklyDates.findIndex((d) => d >= dates[start]);
+  if (startWeekIndex < 0 || weeklyCloses.length - startWeekIndex < 2) return null;
+  
+  const windows = [];
+  const buys = [];
+  const flows = [];
+  let current = null;
+  
+  for (let i = 0; i < weeklyCloses.length; i++) {
+    const below = average[i] !== null && weeklyCloses[i] < average[i];
+    
+    if (below) {
+      if (!current) {
+        current = { start: weeklyDates[i], end: weeklyDates[i], weeks: 0, shares: 0 };
+      }
+      current.end = weeklyDates[i];
+      
+      if (i >= startWeekIndex) {
+        current.weeks++;
+        current.shares += (DCA_AMOUNT * (1 - FEE_RATE)) / weeklyCloses[i];
+        buys.push({ date: weeklyDates[i], price: weeklyCloses[i] });
+        flows.push({ date: weeklyDates[i], amount: -DCA_AMOUNT });
+      }
+    } else {
+      if (current) {
+        windows.push(current);
+        current = null;
+      }
+    }
+  }
+  
+  if (current) windows.push(current);
+  
+  const active = windows.filter((window) => window.weeks > 0);
+  const lastClose = weeklyCloses.at(-1);
+  const invested = buys.length * DCA_AMOUNT;
+  const value =
+    active.reduce((sum, window) => sum + window.shares, 0) * lastClose;
+  const ret = invested ? value / invested - 1 : null;
+  const profit = invested ? value - invested : null;
+  const buyHold = lastClose / (buys.length ? buys[0].price : weeklyCloses[startWeekIndex]) - 1;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
+  
+  return {
+    name,
+    tag,
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit,
+    buys,
+    latest: invested
+      ? {
+          type: "buy",
+          text: `${active.length} 段定投窗口 · 共 ${invested} 元`,
+        }
+      : { type: "hold", text: "所选范围内无定投机会" },
+    stats: dcaStats(ret, annualized, profit, buyHold, buys.length, invested),
+    rows: active
+      .slice(-6)
+      .reverse()
+      .map((window) => {
+        const windowReturn =
+          (window.shares * lastClose) / (window.weeks * DCA_AMOUNT) - 1;
+        return {
+          left:
+            window.start === window.end
+              ? window.start
+              : `${window.start} ~ ${window.end}`,
+          center: `定投${window.weeks}周 · ${(window.weeks * DCA_AMOUNT).toLocaleString("en-US")}元`,
+          centerClass: "positive",
+          right: pct(windowReturn),
+          rightClass: tone(windowReturn),
+        };
+      }),
+  };
+}
+
+// 通用价格涨跌梯度定投函数
+function createPriceChangeGradientCard(diffValue, strategyName, strategyTag) {
+  return function(ctx) {
+    const { series, start, dates, closes } = ctx;
+    let invested = 0;
+    let shares = 0;
+    const dayRows = [];
+    const flows = [];
+    const buys = [];
+    let amount = 100;
+    const upAmount = 100 + diffValue;
+    const downAmount = 100 - diffValue;
+    
+    for (let i = start; i < series.length; i++) {
+      const prevClose = i > 0 ? closes[i - 1] : closes[i];
+      const currClose = closes[i];
+      const priceChange = currClose - prevClose;
+      
+      if (priceChange < 0) {
+        // 价格下跌，增加投入
+        amount = upAmount;
+      } else if (priceChange > 0) {
+        // 价格上涨，减少投入
+        amount = downAmount;
+      } else {
+        // 价格持平，保持前一个金额（首次为100）
+        amount = i === start ? 100 : amount;
+      }
+      
+      invested += amount;
+      shares += (amount * (1 - FEE_RATE)) / currClose;
+      buys.push({ date: dates[i], price: currClose, amount });
+      dayRows.push({ 
+        date: dates[i], 
+        amount, 
+        close: currClose,
+        change: priceChange,
+      });
+      flows.push({ date: dates[i], amount: -amount });
+    }
+    
+    const lastClose = closes.at(-1);
+    const value = shares * lastClose;
+    const ret = invested ? value / invested - 1 : null;
+    const profit = invested ? value - invested : null;
+    const buyHold = lastClose / closes[start] - 1;
+    const annualized = annualize([
+      ...flows,
+      { date: dates.at(-1), amount: value },
+    ]);
+    const days = dayRows.length;
+    
+    // 统计定投金额分布
+    const amounts = dayRows.map((row) => row.amount);
+    const minAmount = Math.min(...amounts);
+    const maxAmount = Math.max(...amounts);
+    const avgAmount = invested / days;
+    
+    return {
+      name: strategyName,
+      tag: strategyTag,
+      group: "定投类",
+      return: ret,
+      annualized,
+      profit,
+      buys,
+      latest: {
+        type: "buy",
+        text: `当前定投 ${amount} 元 · 共 ${invested.toLocaleString("en-US")} 元`,
+      },
+      stats: [
+        statReturn(ret, "定投收益"),
+        statAnnual(annualized),
+        statProfit(profit),
+        { label: "定投起持有", value: pct(buyHold), className: tone(buyHold) },
+        { label: "定投天数", value: `${days} 天` },
+        { label: "平均每日", value: `${avgAmount.toFixed(0)} 元` },
+        { label: "定投范围", value: `${minAmount} ~ ${maxAmount} 元` },
+      ],
+      rows: dayRows
+        .slice(-6)
+        .reverse()
+        .map((row) => ({
+          left: row.date,
+          center: `定投 ${row.amount} 元`,
+          centerClass: row.amount > 100 ? "positive" : row.amount < 100 ? "negative" : "",
+          right: pct(row.change / (row.close - row.change || 1) || 0),
+          rightClass: tone(row.change),
+        })),
+    };
+  };
+}
+
+// 价格涨跌梯度定投：初始100元，下跌时110元，上涨时90元
+function priceChangeGradientCard(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    10,
+    "我的策略·价格涨跌梯度定投(差值10)",
+    "下跌投110元 / 上涨投90元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值20的梯度定投：下跌120元，上涨80元
+function priceChangeGradient20Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    20,
+    "我的策略·价格涨跌梯度定投(差值20)",
+    "下跌投120元 / 上涨投80元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值30的梯度定投：下跌130元，上涨70元
+function priceChangeGradient30Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    30,
+    "我的策略·价格涨跌梯度定投(差值30)",
+    "下跌投130元 / 上涨投70元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值40的梯度定投：下跌140元，上涨60元
+function priceChangeGradient40Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    40,
+    "我的策略·价格涨跌梯度定投(差值40)",
+    "下跌投140元 / 上涨投60元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值50的梯度定投：下跌150元，上涨50元
+function priceChangeGradient50Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    50,
+    "我的策略·价格涨跌梯度定投(差值50)",
+    "下跌投150元 / 上涨投50元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值60的梯度定投：下跌160元，上涨40元
+function priceChangeGradient60Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    60,
+    "我的策略·价格涨跌梯度定投(差值60)",
+    "下跌投160元 / 上涨投40元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值70的梯度定投：下跌170元，上涨30元
+function priceChangeGradient70Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    70,
+    "我的策略·价格涨跌梯度定投(差值70)",
+    "下跌投170元 / 上涨投30元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值80的梯度定投：下跌180元，上涨20元
+function priceChangeGradient80Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    80,
+    "我的策略·价格涨跌梯度定投(差值80)",
+    "下跌投180元 / 上涨投20元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 差值90的梯度定投：下跌190元，上涨10元
+function priceChangeGradient90Card(ctx) {
+  const strategyFunc = createPriceChangeGradientCard(
+    90,
+    "我的策略·价格涨跌梯度定投(差值90)",
+    "下跌投190元 / 上涨投10元 / 持平保持"
+  );
+  return strategyFunc(ctx);
+}
+
+// 周线分层梯度定投：基于价格与MA20/60/120的关系分层投入
+function weeklyLayeredGradientCard(ctx) {
+  const { series, start, dates, closes } = ctx;
+  const ma20 = sma(closes, 20);
+  const ma60 = sma(closes, 60);
+  const ma120 = sma(closes, 120);
+  
+  let invested = 0;
+  let shares = 0;
+  const dayRows = [];
+  const flows = [];
+  const buys = [];
+  
+  for (let i = start; i < series.length; i++) {
+    const currClose = closes[i];
+    let amount = 100; // 默认基础金额
+    let level = "基础";
+    
+    // 根据价格与均线的关系确定投入金额
+    if (ma20[i] !== null && currClose < ma20[i]) {
+      // 价格低于MA20
+      amount = 130;
+      level = "深度底部";
+    } else if (ma120[i] !== null && currClose < ma120[i]) {
+      // 价格在MA120以下（但可能在MA20以上）
+      if (ma60[i] !== null && currClose < ma60[i]) {
+        // 价格在MA60以下
+        amount = 130;
+        level = "深度底部";
+      } else if (ma60[i] !== null && currClose < ma120[i]) {
+        // 价格在MA60和MA120之间
+        amount = 120;
+        level = "中等底部";
+      } else {
+        // 价格在MA120以下（但在MA60以上）
+        amount = 120;
+        level = "中等底部";
+      }
+    } else if (ma60[i] !== null && currClose < ma60[i] && (ma20[i] === null || currClose >= ma20[i])) {
+      // 价格在MA20和MA60之间
+      amount = 110;
+      level = "轻度底部";
+    } else if (ma120[i] !== null && currClose < ma120[i]) {
+      // 价格在MA60和MA120之间
+      amount = 120;
+      level = "中等底部";
+    } else if (ma20[i] !== null && currClose >= ma20[i]) {
+      // 价格在MA20以上
+      amount = 100;
+      level = "基础";
+    }
+    
+    invested += amount;
+    shares += (amount * (1 - FEE_RATE)) / currClose;
+    buys.push({ date: dates[i], price: currClose, amount });
+    dayRows.push({ 
+      date: dates[i], 
+      amount, 
+      close: currClose,
+      level,
+    });
+    flows.push({ date: dates[i], amount: -amount });
+  }
+  
+  const lastClose = closes.at(-1);
+  const value = shares * lastClose;
+  const ret = invested ? value / invested - 1 : null;
+  const profit = invested ? value - invested : null;
+  const buyHold = lastClose / closes[start] - 1;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
+  const days = dayRows.length;
+  
+  // 统计定投金额分布
+  const amounts = dayRows.map((row) => row.amount);
+  const minAmount = Math.min(...amounts);
+  const maxAmount = Math.max(...amounts);
+  const avgAmount = invested / days;
+  
+  return {
+    name: "我的策略·周线分层梯度定投",
+    tag: "MA20以上100 / 20-60投110 / 60-120投120 / 低于120投130",
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit,
+    buys,
+    latest: {
+      type: "buy",
+      text: `当前定投 ${amounts[amounts.length - 1]} 元 · 共 ${invested.toLocaleString("en-US")} 元`,
+    },
+    stats: [
+      statReturn(ret, "定投收益"),
+      statAnnual(annualized),
+      statProfit(profit),
+      { label: "定投起持有", value: pct(buyHold), className: tone(buyHold) },
+      { label: "定投天数", value: `${days} 天` },
+      { label: "平均每日", value: `${avgAmount.toFixed(0)} 元` },
+      { label: "定投范围", value: `${minAmount} ~ ${maxAmount} 元` },
+    ],
+    rows: dayRows
+      .slice(-6)
+      .reverse()
+      .map((row) => ({
+        left: row.date,
+        center: `定投 ${row.amount} 元 (${row.level})`,
+        centerClass: row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
+        right: row.amount,
+        rightClass: row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
+      })),
+  };
+}
+
 // 每日 100 元，每低于 MA20/60/120 一条多投 25 元、每高于一条少投 25 元
 function gradientDcaCard(ctx) {
   const { series, start, dates, closes } = ctx;
@@ -1610,6 +2030,22 @@ export function buildStrategies({
       "MA120 · 跌破日定投100元 / 涨回停止",
       120,
     ),
+    weeklyMaDcaCard(
+      ctx,
+      "我的策略·周线120均线定投",
+      "周线MA120 · 跌破周定投100元 / 涨回停止",
+      120,
+    ),
+    priceChangeGradientCard(ctx),
+    priceChangeGradient20Card(ctx),
+    priceChangeGradient30Card(ctx),
+    priceChangeGradient40Card(ctx),
+    priceChangeGradient50Card(ctx),
+    priceChangeGradient60Card(ctx),
+    priceChangeGradient70Card(ctx),
+    priceChangeGradient80Card(ctx),
+    priceChangeGradient90Card(ctx),
+    weeklyLayeredGradientCard(ctx),
     maDcaCard(
       ctx,
       "我的策略·20均线定投",
