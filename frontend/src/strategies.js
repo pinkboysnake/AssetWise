@@ -1736,141 +1736,140 @@ function weeklyLayeredGradientCard(ctx) {
   };
 }
 
-// NAS100 预设策略方案（激进型/均衡型/稳健型/专业型）
-function nas100PresetCard(ctx) {
-  const { symbol, label } = ctx;
-  
-  // 仅在 NAS100 指数上显示此策略
+// NAS100 预设策略方案 - 激进型
+function nas100AggressiveCard(ctx) {
+  const { symbol } = ctx;
   if (symbol !== "^NDX") return null;
   
-  // 定义 4 个预设方案的配置
-  const presets = [
-    {
-      name: "激进型（高收益高风险）",
-      tag: "50% 周线分层 + 30% 梯度60 + 20% 梯度90",
-      allocation: [
-        { strategy: "周线分层梯度定投", weight: 0.5, description: "周线分层梯度定投" },
-        { strategy: "价格梯度定投(差值60)", weight: 0.3, description: "价格梯度差值60" },
-        { strategy: "价格梯度定投(差值90)", weight: 0.2, description: "价格梯度差值90" },
-      ],
-      expectedCostReduction: "-5% ~ -7%",
-      expectedReturnIncrease: "+2% ~ +4%",
-      riskLevel: "⭐⭐⭐⭐⭐",
-      suitableAmount: "50万+",
-      pros: [
-        "三重梯度保护，自动低买高卖",
-        "熊市时大幅加码",
-        "成本优化效果最优",
-        "成本优化效果最优"
-      ],
-      cons: [
-        "现金需求较高",
-        "心理波动大",
-        "需要定期监控"
-      ]
-    },
-    {
-      name: "均衡型（最推荐）⭐",
-      tag: "50% 周线分层 + 30% 梯度50 + 20% MA120固定",
-      allocation: [
-        { strategy: "周线分层梯度定投", weight: 0.5, description: "周线分层梯度定投" },
-        { strategy: "价格梯度定投(差值50)", weight: 0.3, description: "价格梯度差值50" },
-        { strategy: "MA120均线定投", weight: 0.2, description: "MA120均线定投" },
-      ],
-      expectedCostReduction: "-3% ~ -4%",
-      expectedReturnIncrease: "+1.5% ~ +2.5%",
-      riskLevel: "⭐⭐⭐⭐",
-      suitableAmount: "20万 ~ 50万",
-      pros: [
-        "平衡风险和收益",
-        "多维度梯度加码",
-        "成本优化效果好",
-        "现金压力可控",
-        "是最平衡的方案"
-      ],
-      cons: [
-        "风险控制能力一般"
-      ]
-    },
-    {
-      name: "稳健型（保守投资者）",
-      tag: "60% 周线分层 + 25% 梯度30 + 15% 固定100元",
-      allocation: [
-        { strategy: "周线分层梯度定投", weight: 0.6, description: "周线分层梯度定投" },
-        { strategy: "价格梯度定投(差值30)", weight: 0.25, description: "价格梯度差值30" },
-        { strategy: "固定定投100元", weight: 0.15, description: "固定100元定投" },
-      ],
-      expectedCostReduction: "-2% ~ -3%",
-      expectedReturnIncrease: "+1% ~ +1.5%",
-      riskLevel: "⭐⭐⭐",
-      suitableAmount: "10万 ~ 20万",
-      pros: [
-        "相对稳健，波动较小",
-        "成本优化效果中等",
-        "现金压力很小",
-        "适合初级投资者"
-      ],
-      cons: [
-        "收益提升有限"
-      ]
-    },
-    {
-      name: "专业型（最高收益）",
-      tag: "30% 周线分层 + 25% 梯度60 + 25% 梯度90 + 20% MA交叉",
-      allocation: [
-        { strategy: "周线分层梯度定投", weight: 0.3, description: "周线分层梯度定投" },
-        { strategy: "价格梯度定投(差值60)", weight: 0.25, description: "价格梯度差值60" },
-        { strategy: "价格梯度定投(差值90)", weight: 0.25, description: "价格梯度差值90" },
-        { strategy: "均线交叉交易", weight: 0.2, description: "均线交叉交易" },
-      ],
-      expectedCostReduction: "-6% ~ -8%",
-      expectedReturnIncrease: "+2% ~ +5%",
-      riskLevel: "⭐⭐⭐⭐⭐",
-      suitableAmount: "100万+",
-      pros: [
-        "四维度多策略优化",
-        "包含高频交易机制",
-        "成本优化最优",
-        "最高收益潜力"
-      ],
-      cons: [
-        "现金需求极高",
-        "需要主动交易",
-        "心理压力最大",
-        "高风险高收益"
-      ]
-    }
-  ];
-  
-  // 构建显示数据
-  const displayRows = presets.map((preset, index) => ({
-    left: `方案${index + 1}`,
-    center: preset.name,
-    centerClass: index === 1 ? "positive" : "",
-    right: preset.riskLevel,
-    rightClass: index === 1 ? "positive" : ""
-  }));
-  
   return {
-    name: "📊 NAS100 推荐策略方案",
-    tag: "一键对比 4 大预设方案 · 激进/均衡/稳健/专业",
-    group: "定投类",
+    name: "🚀 NAS100·激进型",
+    tag: "50% 周线分层 + 30% 梯度60 + 20% 梯度90 · 高收益高风险",
+    group: "NAS100预设",
     return: null,
     annualized: null,
     profit: null,
     latest: {
       type: "info",
-      text: "💡 建议阅读详细说明后，根据资金量和风险承受能力选择方案"
+      text: "💡 适合50万+资金 · 风险承受能力强 · 追求最大收益"
     },
     stats: [
-      { label: "推荐方案", value: "均衡型（方案2）", className: "positive" },
-      { label: "适合资金", value: "20万 ~ 50万", className: "" },
-      { label: "预期成本下降", value: "-3% ~ -4%", className: "positive" },
-      { label: "预期收益提升", value: "+1.5% ~ +2.5%", className: "positive" },
-      { label: "历史参考年化", value: "18% + 1.5% ~ 2.5% ≈ 19.5% ~ 20.5%", className: "positive" }
+      { label: "推荐指数", value: "⭐⭐⭐⭐⭐", className: "positive" },
+      { label: "适合资金", value: "50万+", className: "" },
+      { label: "成本下降", value: "-5% ~ -7%", className: "positive" },
+      { label: "收益提升", value: "+2% ~ +4%", className: "positive" },
+      { label: "风险等级", value: "⭐⭐⭐⭐⭐", className: "negative" },
+      { label: "监控频率", value: "每周1次", className: "" }
     ],
-    rows: displayRows,
-    presets: presets  // 附加完整的预设数据供前端使用
+    rows: [
+      { left: "配置比例", center: "50% 周线分层梯度定投", right: "核心" },
+      { left: "", center: "30% 价格梯度定投（差值60）", right: "增强" },
+      { left: "", center: "20% 价格梯度定投（差值90）", right: "保护" },
+      { left: "优势", center: "三重梯度保护 · 自动低买高卖 · 熊市大幅加码", right: "" },
+      { left: "风险", center: "现金需求高 · 心理波动大 · 需定期监控", right: "" }
+    ]
+  };
+}
+
+// NAS100 预设策略方案 - 均衡型（最推荐）
+function nas100BalancedCard(ctx) {
+  const { symbol } = ctx;
+  if (symbol !== "^NDX") return null;
+  
+  return {
+    name: "⭐ NAS100·均衡型（最推荐）",
+    tag: "50% 周线分层 + 30% 梯度50 + 20% MA120 · 平衡风险收益",
+    group: "NAS100预设",
+    return: null,
+    annualized: null,
+    profit: null,
+    latest: {
+      type: "info",
+      text: "💡 适合20-50万资金 · 最平衡的方案 · 普通投资者首选 · 预期年化19.5%-20.5%"
+    },
+    stats: [
+      { label: "推荐指数", value: "⭐⭐⭐⭐⭐ 最推荐", className: "positive" },
+      { label: "适合资金", value: "20万 ~ 50万", className: "positive" },
+      { label: "成本下降", value: "-3% ~ -4%", className: "positive" },
+      { label: "收益提升", value: "+1.5% ~ +2.5%", className: "positive" },
+      { label: "风险等级", value: "⭐⭐⭐⭐ 中等", className: "" },
+      { label: "监控频率", value: "每月1次", className: "" }
+    ],
+    rows: [
+      { left: "配置比例", center: "50% 周线分层梯度定投", right: "主力" },
+      { left: "", center: "30% 价格梯度定投（差值50）", right: "增强" },
+      { left: "", center: "20% MA120均线定投", right: "稳定" },
+      { left: "优势", center: "风险可控 · 收益稳定 · 操作简单 · 资金压力适中", right: "" },
+      { left: "风险", center: "相对中等 · 需要定期检查", right: "" }
+    ]
+  };
+}
+
+// NAS100 预设策略方案 - 稳健型
+function nas100ConservativeCard(ctx) {
+  const { symbol } = ctx;
+  if (symbol !== "^NDX") return null;
+  
+  return {
+    name: "🛡️ NAS100·稳健型",
+    tag: "60% 周线分层 + 25% 梯度30 + 15% 固定100 · 低风险稳定增长",
+    group: "NAS100预设",
+    return: null,
+    annualized: null,
+    profit: null,
+    latest: {
+      type: "info",
+      text: "💡 适合10-20万资金 · 保守投资者首选 · 风险最低 · 预期年化19%-19.5%"
+    },
+    stats: [
+      { label: "推荐指数", value: "⭐⭐⭐⭐", className: "" },
+      { label: "适合资金", value: "10万 ~ 20万", className: "" },
+      { label: "成本下降", value: "-2% ~ -3%", className: "positive" },
+      { label: "收益提升", value: "+1% ~ +1.5%", className: "positive" },
+      { label: "风险等级", value: "⭐⭐⭐ 低", className: "" },
+      { label: "监控频率", value: "每月1次", className: "" }
+    ],
+    rows: [
+      { left: "配置比例", center: "60% 周线分层梯度定投", right: "主力" },
+      { left: "", center: "25% 价格梯度定投（差值30）", right: "增强" },
+      { left: "", center: "15% 固定100元定投", right: "稳定" },
+      { left: "优势", center: "波动较小 · 心理压力小 · 现金压力很小 · 易坚持", right: "" },
+      { left: "风险", center: "收益提升有限", right: "" }
+    ]
+  };
+}
+
+// NAS100 预设策略方案 - 专业型
+function nas100ProfessionalCard(ctx) {
+  const { symbol } = ctx;
+  if (symbol !== "^NDX") return null;
+  
+  return {
+    name: "👑 NAS100·专业型",
+    tag: "30% 周线分层 + 25% 梯度60 + 25% 梯度90 + 20% MA交叉 · 最高收益",
+    group: "NAS100预设",
+    return: null,
+    annualized: null,
+    profit: null,
+    latest: {
+      type: "info",
+      text: "💡 适合100万+资金 · 专业投资者 · 高风险高收益 · 预期年化20%-23%"
+    },
+    stats: [
+      { label: "推荐指数", value: "⭐⭐⭐⭐⭐", className: "positive" },
+      { label: "适合资金", value: "100万+", className: "" },
+      { label: "成本下降", value: "-6% ~ -8%", className: "positive" },
+      { label: "收益提升", value: "+2% ~ +5%", className: "positive" },
+      { label: "风险等级", value: "⭐⭐⭐⭐⭐ 极高", className: "negative" },
+      { label: "监控频率", value: "每周3-5次", className: "negative" }
+    ],
+    rows: [
+      { left: "配置比例", center: "30% 周线分层梯度定投", right: "灵活" },
+      { left: "", center: "25% 价格梯度定投（差值60）", right: "激进" },
+      { left: "", center: "25% 价格梯度定投（差值90）", right: "激进" },
+      { left: "", center: "20% 均线交叉交易", right: "主动" },
+      { left: "优势", center: "多维度优化 · 成本最优 · 收益最高 · 灵活应对", right: "" },
+      { left: "风险", center: "现金需求极高 · 需主动交易 · 心理压力大 · 需频繁监控", right: "" }
+    ]
   };
 }
 
@@ -2162,7 +2161,10 @@ export function buildStrategies({
   const dea = ema(dif, 9);
   const warm = (values) => values.map((value, i) => (i < 33 ? null : value));
   return [
-    nas100PresetCard(ctx),  // NAS100 预设策略方案
+    nas100AggressiveCard(ctx),  // 激进型
+    nas100BalancedCard(ctx),    // 均衡型（最推荐）
+    nas100ConservativeCard(ctx),  // 稳健型
+    nas100ProfessionalCard(ctx),  // 专业型
     maDcaCard(
       ctx,
       "我的策略·120均线定投",
