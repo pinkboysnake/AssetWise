@@ -723,6 +723,11 @@ function openStrategy(item) {
       date: sell.date,
       price: sell.price,
     })),
+    stats: (item.stats || []).map(({ label, value, className }) => ({
+      label,
+      value,
+      className: className || "",
+    })),
     latestMult: item.latestMult ?? null,
     latestZone: item.latestZone ?? null,
     bands: (item.bands || []).map((band) => ({
@@ -1469,7 +1474,24 @@ onUnmounted(() => {
           ></div>
           <div id="market-summary-content" class="market-summary-content">
             <section
-              v-if="view === 'chart'"
+              v-if="view === 'chart' && activeStrategy?.stats?.length"
+              class="market-summary market-performance strategy-performance"
+              :aria-label="`${activeStrategy.name} 策略回测指标`"
+            >
+              <div :title="activeStrategy.name">
+                <span>当前策略</span>
+                <strong>{{ activeStrategy.name }}</strong>
+              </div>
+              <div
+                v-for="stat in activeStrategy.stats"
+                :key="stat.label"
+              >
+                <span>{{ stat.label }}</span>
+                <strong :class="stat.className">{{ stat.value }}</strong>
+              </div>
+            </section>
+            <section
+              v-else-if="view === 'chart'"
               class="market-summary market-performance"
               aria-label="当前标的区间收益与风险指标"
               :aria-busy="loading"
