@@ -8,6 +8,8 @@ import {
   referenceSymbols,
 } from "../strategies";
 import { loadReferenceRows, referenceRows } from "../referenceStore";
+import { barTime, compact, number, price } from "../format";
+import CandleChart from "./CandleChart.vue";
 
 const props = defineProps({
   symbol: { type: String, required: true },
@@ -15,12 +17,19 @@ const props = defineProps({
   label: { type: String, required: true },
   rows: { type: Array, required: true },
   strategyRows: { type: Array, required: true },
+  bars: { type: Array, default: () => [] },
+  interval: { type: String, default: "D" },
+  theme: { type: String, default: undefined },
+  showAverage: Boolean,
+  showVolume: Boolean,
+  showMacd: Boolean,
+  macd: { type: Object, default: null },
   loading: { type: Boolean, default: false },
   error: { type: String, default: "" },
   intervalName: { type: String, default: "" },
   activeName: { type: String, default: "" },
 });
-const emit = defineEmits(["open"]);
+const emit = defineEmits(["select"]);
 
 const WINDOW_DAYS = {
   "1mo": 31,
@@ -88,6 +97,132 @@ const ranked = computed(() =>
         (right.return ?? -Infinity) - (left.return ?? -Infinity),
     ),
 );
+// 按名称从最新回测结果里取，切换范围或标的后标记自动更新；未选时显示排名第一的策略
+const selected = computed(() => {
+  const charted = strategies.value.filter(
+    (item) => item.latest?.type !== "info",
+  );
+  return (
+    charted.find((item) => item.name === props.activeName) ||
+    ranked.value.find((item) => item.latest?.type !== "info") ||
+    charted[0] ||
+    null
+  );
+});
+
+const ACTION_TEXT = {
+  buy: "买入",
+  sell: "卖出",
+  short: "开空",
+  cover: "回补",
+  stop: "停止定投",
+};
+const hoverTime = ref("");
+const AVERAGE_PERIODS = [20, 60, 120];
+const AVERAGE_COLORS = {
+  20: "var(--chart-gold)",
+  60: "var(--chart-blue)",
+  120: "var(--chart-violet)",
+};
+const indicatorIndex = computed(() => {
+  const index = props.bars.findIndex((bar) => bar.date === hoverTime.value);
+  return index >= 0 ? index : props.bars.length - 1;
+});
+const averageValues = computed(() => {
+  const index = indicatorIndex.value;
+  return AVERAGE_PERIODS.map((period) => {
+    if (index + 1 < period) return { period, value: null };
+    let sum = 0;
+    for (let at = index - period + 1; at <= index; at += 1)
+      sum += props.bars[at].close;
+    return { period, value: sum / period };
+  });
+});
+const macdValue = computed(() => {
+  const data = props.macd;
+  const index = indicatorIndex.value;
+  if (!data || index < 0 || index >= data.dif.length) return null;
+  return { dif: data.dif[index], dea: data.dea[index], hist: data.hist[index] };
+});
+
+const CHART_HEIGHT_KEY = "assetwise.strategyChartHeight";
+const MIN_CHART_HEIGHT = 160;
+const plotArea = ref(null);
+const storedChartHeight = localStorage.getItem(CHART_HEIGHT_KEY);
+// "0" persists the collapsed state; no value means the CSS default height.
+const chartCollapsed = ref(storedChartHeight === "0");
+const chartHeight = ref(Number(storedChartHeight) || 0);
+let chartDrag = null;
+function chartHeightLimit() {
+  const view = plotArea.value?.closest(".strategy-view");
+  return Math.max(
+    MIN_CHART_HEIGHT,
+    Math.floor((view?.clientHeight || 0) * 0.85),
+  );
+}
+function setChartHeight(value, max = chartHeightLimit()) {
+  chartCollapsed.value = value < MIN_CHART_HEIGHT / 2;
+  if (chartCollapsed.value) return;
+  chartHeight.value = Math.round(
+    Math.min(Math.max(value, MIN_CHART_HEIGHT), max),
+  );
+}
+function saveChartHeight() {
+  localStorage.setItem(
+    CHART_HEIGHT_KEY,
+    chartCollapsed.value ? "0" : String(chartHeight.value),
+  );
+}
+function startChartResize(event) {
+  if (event.button !== 0 || !plotArea.value) return;
+  chartDrag = {
+    y: event.clientY,
+    height: chartCollapsed.value ? 0 : plotArea.value.offsetHeight,
+    max: chartHeightLimit(),
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+function moveChartResize(event) {
+  if (!chartDrag) return;
+  setChartHeight(chartDrag.height + event.clientY - chartDrag.y, chartDrag.max);
+}
+function endChartResize() {
+  if (!chartDrag) return;
+  chartDrag = null;
+  saveChartHeight();
+}
+function resetChartResize() {
+  chartDrag = null;
+  chartCollapsed.value = false;
+  chartHeight.value = 0;
+  localStorage.removeItem(CHART_HEIGHT_KEY);
+}
+function keyChartResize(event) {
+  if (event.key === "Home") {
+    event.preventDefault();
+    resetChartResize();
+    return;
+  }
+  if (!["ArrowUp", "ArrowDown"].includes(event.key) || !plotArea.value) return;
+  event.preventDefault();
+  const height = chartCollapsed.value ? 0 : plotArea.value.offsetHeight;
+  if (event.key === "ArrowDown")
+    setChartHeight(Math.max(height + 16, MIN_CHART_HEIGHT));
+  else setChartHeight(height > MIN_CHART_HEIGHT ? height - 16 : 0);
+  saveChartHeight();
+}
+const hoveredTrades = computed(() => {
+  if (!selected.value || !hoverTime.value) return [];
+  return [
+    ...selected.value.buys.map((point) => ({ ...point, side: "buy" })),
+    ...(selected.value.sells || []).map((point) => ({
+      ...point,
+      side: "sell",
+    })),
+  ]
+    .filter((point) => barTime(point.date, props.interval) === hoverTime.value)
+    .sort((left, right) => left.date.localeCompare(right.date));
+});
 
 const saveState = ref({ busy: false, text: "", error: false });
 async function save() {
@@ -176,6 +311,141 @@ async function save() {
       <p v-if="referenceMissing" class="strategy-note">
         参考指数或汇率数据未就绪（加载中或失败），配对、轮动、双动量与因子策略暂缺
       </p>
+      <section
+        v-if="selected"
+        class="strategy-chart"
+        :class="{ collapsed: chartCollapsed }"
+        :aria-label="`${selected.name} 买卖点图表`"
+      >
+        <div
+          ref="plotArea"
+          class="plot-area"
+          :style="
+            !chartCollapsed && chartHeight
+              ? { height: `${chartHeight}px` }
+              : undefined
+          "
+        >
+          <CandleChart
+            :bars="bars"
+            :interval="interval"
+            :theme="theme"
+            :show-average="showAverage"
+            :average-periods="AVERAGE_PERIODS"
+            :show-volume="showVolume"
+            :show-macd="showMacd"
+            :macd="macd"
+            :buy-markers="selected.buys"
+            :sell-markers="selected.sells || []"
+            :zone-bands="selected.bands || []"
+            @hover="hoverTime = $event?.date || ''"
+          />
+          <div class="strategy-trade-readout" role="status">
+            <span v-if="showAverage && bars.length" class="strategy-averages"
+              ><span
+                v-for="item in averageValues"
+                :key="item.period"
+                :style="{ color: AVERAGE_COLORS[item.period] }"
+                >MA{{ item.period }} <b>{{ number(item.value) }}</b></span
+              ></span
+            >
+            <template v-if="hoveredTrades.length">
+              <span
+                v-for="(trade, index) in hoveredTrades.slice(0, 6)"
+                :key="index"
+                :class="trade.side"
+                >{{ trade.date }}
+                {{ ACTION_TEXT[trade.action || trade.side] }}
+                {{ price(trade.price)
+                }}<template v-if="trade.amount">
+                  · 金额 {{ number(trade.amount, 0) }}</template
+                ></span
+              >
+              <span v-if="hoveredTrades.length > 6"
+                >… 本根共 {{ hoveredTrades.length }} 笔</span
+              >
+            </template>
+            <template v-else
+              >箭头尖端指向成交收盘价 · 悬停 K 线查看成交明细</template
+            >
+          </div>
+          <div v-if="showVolume && bars.length" class="volume-legend">
+            成交量 <b>{{ compact(bars[indicatorIndex]?.volume) }}</b>
+          </div>
+          <div v-if="showMacd && macdValue" class="macd-legend">
+            MACD
+            <b>DIF {{ number(macdValue.dif, 3) }}</b>
+            <b>DEA {{ number(macdValue.dea, 3) }}</b>
+            <b :class="macdValue.hist >= 0 ? 'positive' : 'negative'">
+              {{ number(macdValue.hist, 3) }}</b
+            >
+          </div>
+          <div class="strategy-markers-legend">
+            <span class="marker-arrow">▲</span>
+            {{ selected.name }}
+            {{
+              selected.buys.some((point) => point.action === "cover")
+                ? "买入 / 回补"
+                : "买入点"
+            }}
+            <template
+              v-if="
+                (selected.sells || []).some((point) => point.action !== 'stop')
+              "
+            >
+              <span class="marker-arrow sell">▼</span
+              >{{
+                selected.sells.some((point) => point.action === "short")
+                  ? "卖出 / 开空"
+                  : "卖出 / 减仓"
+              }}
+            </template>
+            <template
+              v-if="
+                (selected.sells || []).some((point) => point.action === 'stop')
+              "
+            >
+              <span class="marker-arrow sell">&#9632;</span>停止定投（未卖出）
+            </template>
+            <template v-if="selected.latestMult != null">
+              <span class="legend-sep">·</span>
+              <span class="zone-dot bottom"></span>底部线
+              <span class="zone-dot top"></span>顶部线
+              <span class="zone-status" :class="`zone-${selected.latestZone}`"
+                >{{ selected.latestMult.toFixed(2) }} 倍 ·
+                {{
+                  {
+                    bottom: "底部区·便宜",
+                    top: "顶部区·贵",
+                    middle: "中间区",
+                  }[selected.latestZone] || selected.latestZone
+                }}</span
+              >
+            </template>
+          </div>
+        </div>
+        <div
+          class="strategy-chart-resize"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="调整策略图表高度"
+          :aria-valuenow="chartCollapsed ? 0 : chartHeight || undefined"
+          aria-valuemin="0"
+          tabindex="0"
+          title="上下拖动调整图表高度，拖到顶部收起，双击恢复默认"
+          @pointerdown="startChartResize"
+          @pointermove="moveChartResize"
+          @pointerup="endChartResize"
+          @pointercancel="endChartResize"
+          @lostpointercapture="endChartResize"
+          @dblclick="resetChartResize"
+          @keydown="keyChartResize"
+        >
+          <span v-if="chartCollapsed"
+            >{{ selected.name }} 买卖点图表已收起 · 向下拖动或双击展开</span
+          >
+        </div>
+      </section>
       <div v-if="!ranked.length" class="table-message" role="status">
         该类型暂无可用策略
       </div>
@@ -184,12 +454,7 @@ async function save() {
           v-for="item in ranked"
           :key="item.name"
           class="strategy-card"
-          :class="{ 'strategy-card-active': activeName === item.name }"
-          role="button"
-          tabindex="0"
-          title="点击在行情图表查看标记位置"
-          @click="emit('open', item)"
-          @keydown.enter.prevent="emit('open', item)"
+          :class="{ 'strategy-card-active': selected?.name === item.name }"
         >
           <header>
             <h3>{{ item.name }}</h3>
@@ -224,7 +489,22 @@ async function save() {
             </div>
           </div>
           <footer class="strategy-card-hint">
-            点击查看该策略在蜡烛图上的买卖标记 →
+            <template v-if="item.latest.type === 'info'"
+              >配置预设，暂无组合回测和买卖标记</template
+            >
+            <button
+              v-else
+              type="button"
+              class="strategy-open"
+              :aria-pressed="selected?.name === item.name"
+              @click="emit('select', item.name)"
+            >
+              {{
+                selected?.name === item.name
+                  ? "上方图表显示中"
+                  : "在上方图表显示买卖点 ↑"
+              }}
+            </button>
           </footer>
         </section>
       </div>

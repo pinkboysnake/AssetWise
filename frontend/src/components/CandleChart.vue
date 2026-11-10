@@ -11,9 +11,11 @@ import {
   createSeriesMarkers,
 } from "lightweight-charts";
 import { DEFAULT_THEME, themePalette } from "../theme";
+import { barTime } from "../format";
 
 const props = defineProps({
   bars: { type: Array, default: () => [] },
+  interval: { type: String, default: "D" },
   showVolume: Boolean,
   showAverage: Boolean,
   averagePeriods: { type: Array, default: () => [20] },
@@ -30,6 +32,7 @@ const emit = defineEmits(["hover", "measure"]);
 const container = ref(null);
 let chart;
 let candles;
+let strategyMarkers;
 let volume;
 let macdHist;
 let macdDif;
@@ -217,34 +220,67 @@ function setMarkers() {
   if (!chart || !candles) return;
   const palette = themePalette(props.theme);
   if (!props.buyMarkers.length && !props.sellMarkers.length) {
-    createSeriesMarkers(candles, []);
+    strategyMarkers?.setMarkers([]);
     return;
   }
-  const barDates = props.bars.map((bar) => bar.date);
-  const showText = props.buyMarkers.length + props.sellMarkers.length <= 80;
-  const markers = [];
-  const push = (points, position, color, shape, text) => {
-    const seen = new Set();
+  const barDates = new Set(props.bars.map((bar) => bar.date));
+  const groups = new Map();
+  const add = (points, side) => {
     for (const point of points) {
-      const index = barDates.findIndex((date) => date >= point.date);
-      if (index < 0) continue;
-      const time = props.bars[index].date;
-      if (seen.has(time)) continue;
-      seen.add(time);
-      markers.push({
-        time,
-        position,
-        color,
-        shape,
-        text: showText ? text : "",
-        size: showText ? 1 : 0.7,
-      });
+      const time = barTime(point.date, props.interval);
+      if (!barDates.has(time)) continue;
+      const kind = ["stop", "short", "cover"].includes(point.action)
+        ? point.action
+        : side;
+      const group = groups.get(`${time}:${kind}`);
+      if (group) group.count++;
+      else
+        groups.set(`${time}:${kind}`, {
+          time,
+          side,
+          kind,
+          price: point.price,
+          count: 1,
+        });
     }
   };
-  push(props.buyMarkers, "belowBar", palette["chart-gold"], "arrowUp", "买");
-  push(props.sellMarkers, "aboveBar", palette["chart-blue"], "arrowDown", "停");
+  add(props.buyMarkers, "buy");
+  add(props.sellMarkers, "sell");
+  const showText = groups.size <= 80;
+  const markers = [...groups.values()].map((group) => {
+    const buy = group.side === "buy";
+    const label = {
+      stop: "停",
+      short: "空",
+      cover: "补",
+      buy: "买",
+      sell: "卖",
+    }[group.kind];
+    // 箭头尖端落在成交价；周/月线同一根内多笔时取首笔成交价
+    const exact = Number.isFinite(group.price);
+    return {
+      time: group.time,
+      position: !exact
+        ? buy
+          ? "belowBar"
+          : "aboveBar"
+        : group.kind === "stop"
+          ? "atPriceMiddle"
+          : buy
+            ? "atPriceBottom"
+            : "atPriceTop",
+      ...(exact ? { price: group.price } : {}),
+      color: palette[buy ? "chart-gold" : "chart-blue"],
+      shape: group.kind === "stop" ? "square" : buy ? "arrowUp" : "arrowDown",
+      text: showText
+        ? `${label}${group.count > 1 ? `×${group.count}` : ""}`
+        : "",
+      size: showText ? 1 : 0.7,
+    };
+  });
   markers.sort((left, right) => left.time.localeCompare(right.time));
-  createSeriesMarkers(candles, markers);
+  if (!strategyMarkers) strategyMarkers = createSeriesMarkers(candles, []);
+  strategyMarkers.setMarkers(markers);
 }
 
 function handleContainerClick(event) {

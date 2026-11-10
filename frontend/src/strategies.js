@@ -1,4 +1,4 @@
-import { mean, sampleStandardDeviation } from "simple-statistics";
+import { sampleStandardDeviation } from "simple-statistics";
 
 // 回测口径：按收盘价成交，每笔买卖收手续费；资金类策略以 1 万元起始，空仓现金按美债13周收益率计息
 const CAPITAL = 10000;
@@ -108,19 +108,18 @@ export function marketMetrics(series, symbol = "", treasuryRows = []) {
   metrics.volatility = Number.isFinite(volatility) ? volatility : null;
   const dates = rows.map((row) => row.date);
   const bills = align(dates, cleanRows(treasuryRows, true));
-  if (bills.slice(0, -1).some((value) => value === null || value <= -100))
-    return metrics;
-  const growth = cashGrowth(dates, bills);
-  const excessReturns = returns.map(
-    (value, index) => value - (growth[index + 1] - 1),
+  const windowBills = bills.filter((value) => value !== null);
+  const riskFree = windowBills.length
+    ? windowBills.reduce((sum, value) => sum + value, 0) /
+      windowBills.length /
+      100
+    : 0;
+  const curve = rows.map((row) => (CAPITAL * row.close) / rows[0].close);
+  const { sharpe } = capitalMetrics(
+    { dates, start: 0, riskFree },
+    curve.at(-1),
+    curve,
   );
-  if (!excessReturns.every(Number.isFinite)) return metrics;
-  const excessVolatility =
-    sampleStandardDeviation(excessReturns) * Math.sqrt(periodsPerYear);
-  const sharpe =
-    volatility > 0 && excessVolatility > 0
-      ? (mean(excessReturns) * periodsPerYear) / excessVolatility
-      : null;
   metrics.sharpe = Number.isFinite(sharpe) ? sharpe : null;
   return metrics;
 }
@@ -584,11 +583,19 @@ function pairCard(ctx) {
         base = equity * (1 - 2 * FEE_RATE);
         equity = base;
         entry = { date, a: close, b: other[i] };
-        (side > 0 ? buys : sells).push({ date, price: close });
+        (side > 0 ? buys : sells).push({
+          date,
+          price: close,
+          action: side > 0 ? "buy" : "short",
+        });
       } else if (side && side * z >= 0) {
         equity *= 1 - 2 * FEE_RATE;
         trades.push({ entry, side, exit: date, ret: equity / opened - 1 });
-        (side > 0 ? sells : buys).push({ date, price: close });
+        (side > 0 ? sells : buys).push({
+          date,
+          price: close,
+          action: side > 0 ? "sell" : "cover",
+        });
         side = 0;
         entry = null;
       }
@@ -1319,61 +1326,53 @@ function maDcaCard(ctx, name, tag, period) {
 // 周线上收盘低于 120 均线的周定投 100 元，回到均线上方停止
 function weeklyMaDcaCard(ctx, name, tag, period) {
   const { series, start, dates, closes } = ctx;
-  
-  // 聚合成周线数据
+
   const weeklyDates = [];
   const weeklyCloses = [];
-  let currentWeekStart = null;
-  let currentWeekClose = null;
-  let currentWeekDate = null;
-  
-  for (let i = 0; i < dates.length; i++) {
-    const date = dates[i];
-    const year = parseInt(date.slice(0, 4));
-    const month = parseInt(date.slice(5, 7));
-    const day = parseInt(date.slice(8, 10));
-    const d = new Date(year, month - 1, day);
-    const dayOfWeek = d.getDay();
-    
-    if (currentWeekStart === null) {
-      currentWeekStart = i;
-      currentWeekClose = closes[i];
-      currentWeekDate = date;
+  let currentWeek = null;
+  for (let index = 0; index < dates.length; index++) {
+    const date = new Date(`${dates[index]}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+    const week = date.toISOString().slice(0, 10);
+    if (week !== currentWeek) {
+      weeklyDates.push(dates[index]);
+      weeklyCloses.push(closes[index]);
+      currentWeek = week;
     } else {
-      currentWeekClose = closes[i];
-    }
-    
-    // 周五或最后一天作为周线的收盘
-    if (dayOfWeek === 5 || i === dates.length - 1) {
-      weeklyDates.push(currentWeekDate);
-      weeklyCloses.push(currentWeekClose);
-      currentWeekStart = null;
+      weeklyDates[weeklyDates.length - 1] = dates[index];
+      weeklyCloses[weeklyCloses.length - 1] = closes[index];
     }
   }
-  
+
   if (weeklyCloses.length < period) return null;
-  
+
   // 计算周线均线
   const average = sma(weeklyCloses, period);
-  
+
   // 找到对应的周线数据在全数据中的位置
   const startWeekIndex = weeklyDates.findIndex((d) => d >= dates[start]);
-  if (startWeekIndex < 0 || weeklyCloses.length - startWeekIndex < 2) return null;
-  
+  if (startWeekIndex < 0 || weeklyCloses.length - startWeekIndex < 2)
+    return null;
+
   const windows = [];
   const buys = [];
   const flows = [];
   let current = null;
-  
+
   for (let i = 0; i < weeklyCloses.length; i++) {
     const below = average[i] !== null && weeklyCloses[i] < average[i];
-    
+
     if (below) {
       if (!current) {
-        current = { start: weeklyDates[i], end: weeklyDates[i], weeks: 0, shares: 0 };
+        current = {
+          start: weeklyDates[i],
+          end: weeklyDates[i],
+          weeks: 0,
+          shares: 0,
+        };
       }
       current.end = weeklyDates[i];
-      
+
       if (i >= startWeekIndex) {
         current.weeks++;
         current.shares += (DCA_AMOUNT * (1 - FEE_RATE)) / weeklyCloses[i];
@@ -1387,9 +1386,9 @@ function weeklyMaDcaCard(ctx, name, tag, period) {
       }
     }
   }
-  
+
   if (current) windows.push(current);
-  
+
   const active = windows.filter((window) => window.weeks > 0);
   const lastClose = weeklyCloses.at(-1);
   const invested = buys.length * DCA_AMOUNT;
@@ -1397,12 +1396,14 @@ function weeklyMaDcaCard(ctx, name, tag, period) {
     active.reduce((sum, window) => sum + window.shares, 0) * lastClose;
   const ret = invested ? value / invested - 1 : null;
   const profit = invested ? value - invested : null;
-  const buyHold = lastClose / (buys.length ? buys[0].price : weeklyCloses[startWeekIndex]) - 1;
+  const buyHold =
+    lastClose / (buys.length ? buys[0].price : weeklyCloses[startWeekIndex]) -
+    1;
   const annualized = annualize([
     ...flows,
     { date: dates.at(-1), amount: value },
   ]);
-  
+
   return {
     name,
     tag,
@@ -1440,7 +1441,7 @@ function weeklyMaDcaCard(ctx, name, tag, period) {
 
 // 通用价格涨跌梯度定投函数
 function createPriceChangeGradientCard(diffValue, strategyName, strategyTag) {
-  return function(ctx) {
+  return function (ctx) {
     const { series, start, dates, closes } = ctx;
     let invested = 0;
     let shares = 0;
@@ -1450,12 +1451,12 @@ function createPriceChangeGradientCard(diffValue, strategyName, strategyTag) {
     let amount = 100;
     const upAmount = 100 + diffValue;
     const downAmount = 100 - diffValue;
-    
+
     for (let i = start; i < series.length; i++) {
       const prevClose = i > 0 ? closes[i - 1] : closes[i];
       const currClose = closes[i];
       const priceChange = currClose - prevClose;
-      
+
       if (priceChange < 0) {
         // 价格下跌，增加投入
         amount = upAmount;
@@ -1466,19 +1467,19 @@ function createPriceChangeGradientCard(diffValue, strategyName, strategyTag) {
         // 价格持平，保持前一个金额（首次为100）
         amount = i === start ? 100 : amount;
       }
-      
+
       invested += amount;
       shares += (amount * (1 - FEE_RATE)) / currClose;
       buys.push({ date: dates[i], price: currClose, amount });
-      dayRows.push({ 
-        date: dates[i], 
-        amount, 
+      dayRows.push({
+        date: dates[i],
+        amount,
         close: currClose,
         change: priceChange,
       });
       flows.push({ date: dates[i], amount: -amount });
     }
-    
+
     const lastClose = closes.at(-1);
     const value = shares * lastClose;
     const ret = invested ? value / invested - 1 : null;
@@ -1489,13 +1490,13 @@ function createPriceChangeGradientCard(diffValue, strategyName, strategyTag) {
       { date: dates.at(-1), amount: value },
     ]);
     const days = dayRows.length;
-    
+
     // 统计定投金额分布
     const amounts = dayRows.map((row) => row.amount);
     const minAmount = Math.min(...amounts);
     const maxAmount = Math.max(...amounts);
     const avgAmount = invested / days;
-    
+
     return {
       name: strategyName,
       tag: strategyTag,
@@ -1523,7 +1524,8 @@ function createPriceChangeGradientCard(diffValue, strategyName, strategyTag) {
         .map((row) => ({
           left: row.date,
           center: `定投 ${row.amount} 元`,
-          centerClass: row.amount > 100 ? "positive" : row.amount < 100 ? "negative" : "",
+          centerClass:
+            row.amount > 100 ? "positive" : row.amount < 100 ? "negative" : "",
           right: pct(row.change / (row.close - row.change || 1) || 0),
           rightClass: tone(row.change),
         })),
@@ -1536,7 +1538,7 @@ function priceChangeGradientCard(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     10,
     "我的策略·价格涨跌梯度定投(差值10)",
-    "下跌投110元 / 上涨投90元 / 持平保持"
+    "下跌投110元 / 上涨投90元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1546,7 +1548,7 @@ function priceChangeGradient20Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     20,
     "我的策略·价格涨跌梯度定投(差值20)",
-    "下跌投120元 / 上涨投80元 / 持平保持"
+    "下跌投120元 / 上涨投80元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1556,7 +1558,7 @@ function priceChangeGradient30Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     30,
     "我的策略·价格涨跌梯度定投(差值30)",
-    "下跌投130元 / 上涨投70元 / 持平保持"
+    "下跌投130元 / 上涨投70元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1566,7 +1568,7 @@ function priceChangeGradient40Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     40,
     "我的策略·价格涨跌梯度定投(差值40)",
-    "下跌投140元 / 上涨投60元 / 持平保持"
+    "下跌投140元 / 上涨投60元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1576,7 +1578,7 @@ function priceChangeGradient50Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     50,
     "我的策略·价格涨跌梯度定投(差值50)",
-    "下跌投150元 / 上涨投50元 / 持平保持"
+    "下跌投150元 / 上涨投50元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1586,7 +1588,7 @@ function priceChangeGradient60Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     60,
     "我的策略·价格涨跌梯度定投(差值60)",
-    "下跌投160元 / 上涨投40元 / 持平保持"
+    "下跌投160元 / 上涨投40元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1596,7 +1598,7 @@ function priceChangeGradient70Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     70,
     "我的策略·价格涨跌梯度定投(差值70)",
-    "下跌投170元 / 上涨投30元 / 持平保持"
+    "下跌投170元 / 上涨投30元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1606,7 +1608,7 @@ function priceChangeGradient80Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     80,
     "我的策略·价格涨跌梯度定投(差值80)",
-    "下跌投180元 / 上涨投20元 / 持平保持"
+    "下跌投180元 / 上涨投20元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1616,7 +1618,7 @@ function priceChangeGradient90Card(ctx) {
   const strategyFunc = createPriceChangeGradientCard(
     90,
     "我的策略·价格涨跌梯度定投(差值90)",
-    "下跌投190元 / 上涨投10元 / 持平保持"
+    "下跌投190元 / 上涨投10元 / 持平保持",
   );
   return strategyFunc(ctx);
 }
@@ -1627,18 +1629,18 @@ function weeklyLayeredGradientCard(ctx) {
   const ma20 = sma(closes, 20);
   const ma60 = sma(closes, 60);
   const ma120 = sma(closes, 120);
-  
+
   let invested = 0;
   let shares = 0;
   const dayRows = [];
   const flows = [];
   const buys = [];
-  
+
   for (let i = start; i < series.length; i++) {
     const currClose = closes[i];
     let amount = 100; // 默认基础金额
     let level = "基础";
-    
+
     // 根据价格与均线的关系确定投入金额
     if (ma20[i] !== null && currClose < ma20[i]) {
       // 价格低于MA20
@@ -1659,7 +1661,11 @@ function weeklyLayeredGradientCard(ctx) {
         amount = 120;
         level = "中等底部";
       }
-    } else if (ma60[i] !== null && currClose < ma60[i] && (ma20[i] === null || currClose >= ma20[i])) {
+    } else if (
+      ma60[i] !== null &&
+      currClose < ma60[i] &&
+      (ma20[i] === null || currClose >= ma20[i])
+    ) {
       // 价格在MA20和MA60之间
       amount = 110;
       level = "轻度底部";
@@ -1672,19 +1678,19 @@ function weeklyLayeredGradientCard(ctx) {
       amount = 100;
       level = "基础";
     }
-    
+
     invested += amount;
     shares += (amount * (1 - FEE_RATE)) / currClose;
     buys.push({ date: dates[i], price: currClose, amount });
-    dayRows.push({ 
-      date: dates[i], 
-      amount, 
+    dayRows.push({
+      date: dates[i],
+      amount,
       close: currClose,
       level,
     });
     flows.push({ date: dates[i], amount: -amount });
   }
-  
+
   const lastClose = closes.at(-1);
   const value = shares * lastClose;
   const ret = invested ? value / invested - 1 : null;
@@ -1695,13 +1701,13 @@ function weeklyLayeredGradientCard(ctx) {
     { date: dates.at(-1), amount: value },
   ]);
   const days = dayRows.length;
-  
+
   // 统计定投金额分布
   const amounts = dayRows.map((row) => row.amount);
   const minAmount = Math.min(...amounts);
   const maxAmount = Math.max(...amounts);
   const avgAmount = invested / days;
-  
+
   return {
     name: "我的策略·周线分层梯度定投",
     tag: "MA20以上100 / 20-60投110 / 60-120投120 / 低于120投130",
@@ -1729,9 +1735,11 @@ function weeklyLayeredGradientCard(ctx) {
       .map((row) => ({
         left: row.date,
         center: `定投 ${row.amount} 元 (${row.level})`,
-        centerClass: row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
+        centerClass:
+          row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
         right: row.amount,
-        rightClass: row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
+        rightClass:
+          row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
       })),
   };
 }
@@ -1740,7 +1748,7 @@ function weeklyLayeredGradientCard(ctx) {
 function nas100AggressiveCard(ctx) {
   const { symbol } = ctx;
   if (symbol !== "^NDX") return null;
-  
+
   return {
     name: "🚀 NAS100·激进型",
     tag: "50% 周线分层 + 30% 梯度60 + 20% 梯度90 · 高收益高风险",
@@ -1752,7 +1760,7 @@ function nas100AggressiveCard(ctx) {
     sells: [],
     latest: {
       type: "info",
-      text: "💡 适合50万+资金 · 风险承受能力强 · 追求最大收益"
+      text: "💡 适合50万+资金 · 风险承受能力强 · 追求最大收益",
     },
     stats: [
       { label: "推荐指数", value: "⭐⭐⭐⭐⭐", className: "positive" },
@@ -1760,15 +1768,23 @@ function nas100AggressiveCard(ctx) {
       { label: "成本下降", value: "-5% ~ -7%", className: "positive" },
       { label: "收益提升", value: "+2% ~ +4%", className: "positive" },
       { label: "风险等级", value: "⭐⭐⭐⭐⭐", className: "negative" },
-      { label: "监控频率", value: "每周1次", className: "" }
+      { label: "监控频率", value: "每周1次", className: "" },
     ],
     rows: [
       { left: "配置比例", center: "50% 周线分层梯度定投", right: "核心" },
       { left: "", center: "30% 价格梯度定投（差值60）", right: "增强" },
       { left: "", center: "20% 价格梯度定投（差值90）", right: "保护" },
-      { left: "优势", center: "三重梯度保护 · 自动低买高卖 · 熊市大幅加码", right: "" },
-      { left: "风险", center: "现金需求高 · 心理波动大 · 需定期监控", right: "" }
-    ]
+      {
+        left: "优势",
+        center: "三重梯度保护 · 自动低买高卖 · 熊市大幅加码",
+        right: "",
+      },
+      {
+        left: "风险",
+        center: "现金需求高 · 心理波动大 · 需定期监控",
+        right: "",
+      },
+    ],
   };
 }
 
@@ -1776,7 +1792,7 @@ function nas100AggressiveCard(ctx) {
 function nas100BalancedCard(ctx) {
   const { symbol } = ctx;
   if (symbol !== "^NDX") return null;
-  
+
   return {
     name: "⭐ NAS100·均衡型（最推荐）",
     tag: "50% 周线分层 + 30% 梯度50 + 20% MA120 · 平衡风险收益",
@@ -1788,7 +1804,7 @@ function nas100BalancedCard(ctx) {
     sells: [],
     latest: {
       type: "info",
-      text: "💡 适合20-50万资金 · 最平衡的方案 · 普通投资者首选 · 预期年化19.5%-20.5%"
+      text: "💡 适合20-50万资金 · 最平衡的方案 · 普通投资者首选 · 预期年化19.5%-20.5%",
     },
     stats: [
       { label: "推荐指数", value: "⭐⭐⭐⭐⭐ 最推荐", className: "positive" },
@@ -1796,15 +1812,19 @@ function nas100BalancedCard(ctx) {
       { label: "成本下降", value: "-3% ~ -4%", className: "positive" },
       { label: "收益提升", value: "+1.5% ~ +2.5%", className: "positive" },
       { label: "风险等级", value: "⭐⭐⭐⭐ 中等", className: "" },
-      { label: "监控频率", value: "每月1次", className: "" }
+      { label: "监控频率", value: "每月1次", className: "" },
     ],
     rows: [
       { left: "配置比例", center: "50% 周线分层梯度定投", right: "主力" },
       { left: "", center: "30% 价格梯度定投（差值50）", right: "增强" },
       { left: "", center: "20% MA120均线定投", right: "稳定" },
-      { left: "优势", center: "风险可控 · 收益稳定 · 操作简单 · 资金压力适中", right: "" },
-      { left: "风险", center: "相对中等 · 需要定期检查", right: "" }
-    ]
+      {
+        left: "优势",
+        center: "风险可控 · 收益稳定 · 操作简单 · 资金压力适中",
+        right: "",
+      },
+      { left: "风险", center: "相对中等 · 需要定期检查", right: "" },
+    ],
   };
 }
 
@@ -1812,7 +1832,7 @@ function nas100BalancedCard(ctx) {
 function nas100ConservativeCard(ctx) {
   const { symbol } = ctx;
   if (symbol !== "^NDX") return null;
-  
+
   return {
     name: "🛡️ NAS100·稳健型",
     tag: "60% 周线分层 + 25% 梯度30 + 15% 固定100 · 低风险稳定增长",
@@ -1824,7 +1844,7 @@ function nas100ConservativeCard(ctx) {
     sells: [],
     latest: {
       type: "info",
-      text: "💡 适合10-20万资金 · 保守投资者首选 · 风险最低 · 预期年化19%-19.5%"
+      text: "💡 适合10-20万资金 · 保守投资者首选 · 风险最低 · 预期年化19%-19.5%",
     },
     stats: [
       { label: "推荐指数", value: "⭐⭐⭐⭐", className: "" },
@@ -1832,15 +1852,19 @@ function nas100ConservativeCard(ctx) {
       { label: "成本下降", value: "-2% ~ -3%", className: "positive" },
       { label: "收益提升", value: "+1% ~ +1.5%", className: "positive" },
       { label: "风险等级", value: "⭐⭐⭐ 低", className: "" },
-      { label: "监控频率", value: "每月1次", className: "" }
+      { label: "监控频率", value: "每月1次", className: "" },
     ],
     rows: [
       { left: "配置比例", center: "60% 周线分层梯度定投", right: "主力" },
       { left: "", center: "25% 价格梯度定投（差值30）", right: "增强" },
       { left: "", center: "15% 固定100元定投", right: "稳定" },
-      { left: "优势", center: "波动较小 · 心理压力小 · 现金压力很小 · 易坚持", right: "" },
-      { left: "风险", center: "收益提升有限", right: "" }
-    ]
+      {
+        left: "优势",
+        center: "波动较小 · 心理压力小 · 现金压力很小 · 易坚持",
+        right: "",
+      },
+      { left: "风险", center: "收益提升有限", right: "" },
+    ],
   };
 }
 
@@ -1848,7 +1872,7 @@ function nas100ConservativeCard(ctx) {
 function nas100ProfessionalCard(ctx) {
   const { symbol } = ctx;
   if (symbol !== "^NDX") return null;
-  
+
   return {
     name: "👑 NAS100·专业型",
     tag: "30% 周线分层 + 25% 梯度60 + 25% 梯度90 + 20% MA交叉 · 最高收益",
@@ -1860,7 +1884,7 @@ function nas100ProfessionalCard(ctx) {
     sells: [],
     latest: {
       type: "info",
-      text: "💡 适合100万+资金 · 专业投资者 · 高风险高收益 · 预期年化20%-23%"
+      text: "💡 适合100万+资金 · 专业投资者 · 高风险高收益 · 预期年化20%-23%",
     },
     stats: [
       { label: "推荐指数", value: "⭐⭐⭐⭐⭐", className: "positive" },
@@ -1868,16 +1892,24 @@ function nas100ProfessionalCard(ctx) {
       { label: "成本下降", value: "-6% ~ -8%", className: "positive" },
       { label: "收益提升", value: "+2% ~ +5%", className: "positive" },
       { label: "风险等级", value: "⭐⭐⭐⭐⭐ 极高", className: "negative" },
-      { label: "监控频率", value: "每周3-5次", className: "negative" }
+      { label: "监控频率", value: "每周3-5次", className: "negative" },
     ],
     rows: [
       { left: "配置比例", center: "30% 周线分层梯度定投", right: "灵活" },
       { left: "", center: "25% 价格梯度定投（差值60）", right: "激进" },
       { left: "", center: "25% 价格梯度定投（差值90）", right: "激进" },
       { left: "", center: "20% 均线交叉交易", right: "主动" },
-      { left: "优势", center: "多维度优化 · 成本最优 · 收益最高 · 灵活应对", right: "" },
-      { left: "风险", center: "现金需求极高 · 需主动交易 · 心理压力大 · 需频繁监控", right: "" }
-    ]
+      {
+        left: "优势",
+        center: "多维度优化 · 成本最优 · 收益最高 · 灵活应对",
+        right: "",
+      },
+      {
+        left: "风险",
+        center: "现金需求极高 · 需主动交易 · 心理压力大 · 需频繁监控",
+        right: "",
+      },
+    ],
   };
 }
 
@@ -2064,7 +2096,8 @@ function btcCard(ctx) {
         date: band.date,
         mult: band.mult,
       });
-      if (!active) sells.push({ date: band.date, price: close });
+      if (!active)
+        sells.push({ date: band.date, price: close, action: "stop" });
     }
     if (active) {
       if (!current) current = { start: band.date, days: 0 };
@@ -2106,7 +2139,10 @@ function btcCard(ctx) {
           type: "buy",
           text: `${windows.length} 段定投窗口 · 共 ${invested} 元`,
         }
-      : { type: "hold", text: "所选范围内无底部区定投机会" },
+      : {
+          type: "hold",
+          text: "所选范围内无底部区定投机会",
+        },
     stats: dcaStats(ret, annualized, profit, buyHold, buys.length, invested),
     rows: transitions
       .slice(-6)
@@ -2169,10 +2205,10 @@ export function buildStrategies({
   const dea = ema(dif, 9);
   const warm = (values) => values.map((value, i) => (i < 33 ? null : value));
   return [
-    nas100AggressiveCard(ctx),  // 激进型
-    nas100BalancedCard(ctx),    // 均衡型（最推荐）
-    nas100ConservativeCard(ctx),  // 稳健型
-    nas100ProfessionalCard(ctx),  // 专业型
+    nas100AggressiveCard(ctx), // 激进型
+    nas100BalancedCard(ctx), // 均衡型（最推荐）
+    nas100ConservativeCard(ctx), // 稳健型
+    nas100ProfessionalCard(ctx), // 专业型
     maDcaCard(
       ctx,
       "我的策略·120均线定投",

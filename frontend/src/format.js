@@ -35,3 +35,14 @@ export const percentText = (value) =>
 export const ticker = (value) =>
   ({ "^NDX": "NDX", "^GSPC": "SPX", "PEPE24478-USD": "PEPEUSDT" })[value] ||
   value;
+
+// 周线归到当周周一、月线归到当月 1 日，与行情聚合的 K 线时间一致
+export const barTime = (date, interval) => {
+  if (interval !== "W" && interval !== "M") return date;
+  const day = new Date(`${date}T00:00:00Z`);
+  if (!Number.isFinite(day.getTime())) return "";
+  if (interval === "W")
+    day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  else day.setUTCDate(1);
+  return day.toISOString().slice(0, 10);
+};

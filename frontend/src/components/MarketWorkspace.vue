@@ -1,5 +1,13 @@
 ﻿<script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  computed,
+  markRaw,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+} from "vue";
 import {
   Activity,
   ArrowDownToLine,
@@ -58,10 +66,94 @@ const interval = ref("D");
 const theme = defineModel("theme", { type: String, default: DEFAULT_THEME });
 const themeIcons = { comfort: Eye, dark: Moon, light: Sun };
 const view = ref("chart");
+const navigationItems = [
+  { id: "chart", label: "行情图表", icon: CandlestickChart },
+  { id: "strategy", label: "交易策略", icon: Target },
+  { id: "holdings", label: "持仓分析", icon: BarChart3 },
+  { id: "data", label: "历史数据", icon: Table2 },
+  { id: "correlation", label: "相关系数", icon: ScatterChart },
+  { id: "bill", label: "账单分析", icon: Receipt },
+  { id: "treasury", label: "美债收益率", icon: Landmark },
+].map((item) => ({ ...item, icon: markRaw(item.icon) }));
+function loadNavigationOrder() {
+  const defaults = navigationItems.map((item) => item.id);
+  try {
+    const saved = JSON.parse(localStorage.getItem("assetwise.navigationOrder"));
+    if (Array.isArray(saved))
+      return [
+        ...new Set([
+          ...saved.filter((id) => defaults.includes(id)),
+          ...defaults,
+        ]),
+      ];
+  } catch {}
+  return defaults;
+}
+const navigationOrder = ref(loadNavigationOrder());
+const orderedNavigation = computed(() =>
+  navigationOrder.value.map((id) =>
+    navigationItems.find((item) => item.id === id),
+  ),
+);
+const draggedNavigation = ref(null);
+const navigationDrop = ref(null);
+const navigationDropAfter = ref(false);
+function reorderNavigation(source, target, after = false) {
+  if (
+    source === target ||
+    !navigationOrder.value.includes(source) ||
+    !navigationOrder.value.includes(target)
+  )
+    return;
+  const order = navigationOrder.value.filter((id) => id !== source);
+  order.splice(order.indexOf(target) + (after ? 1 : 0), 0, source);
+  navigationOrder.value = order;
+  try {
+    localStorage.setItem("assetwise.navigationOrder", JSON.stringify(order));
+  } catch {}
+}
+function startNavigationDrag(event, id) {
+  draggedNavigation.value = id;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", id);
+}
+function previewNavigationDrop(event, id) {
+  if (!draggedNavigation.value || draggedNavigation.value === id) {
+    navigationDrop.value = null;
+    return;
+  }
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+  const bounds = event.currentTarget.getBoundingClientRect();
+  navigationDrop.value = id;
+  navigationDropAfter.value = event.clientX > bounds.left + bounds.width / 2;
+}
+function endNavigationDrag() {
+  draggedNavigation.value = null;
+  navigationDrop.value = null;
+  navigationDropAfter.value = false;
+}
+function dropNavigation(event, id) {
+  previewNavigationDrop(event, id);
+  if (navigationDrop.value === id)
+    reorderNavigation(draggedNavigation.value, id, navigationDropAfter.value);
+  endNavigationDrag();
+}
+function keyNavigationMove(event, id) {
+  if (!event.altKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  const direction = event.key === "ArrowLeft" ? -1 : 1;
+  const target =
+    navigationOrder.value[navigationOrder.value.indexOf(id) + direction];
+  if (!target) return;
+  const button = event.currentTarget;
+  reorderNavigation(id, target, direction > 0);
+  nextTick(() => button.focus());
+}
 const pageView = computed(() =>
   ["bill", "treasury", "correlation"].includes(view.value),
 );
-const activeStrategy = ref(null);
+const strategyName = ref("");
 const measureMode = ref(false);
 const measureResult = ref(null);
 const showVolume = ref(true);
@@ -388,7 +480,7 @@ const marketStats = computed(() => {
     {
       key: "sharpe",
       label: "夏普比率",
-      hint: `日超额收益率均值除以其样本标准差，按每年 ${periodsPerYear} 个交易日年化；无风险资产为美国13周 T-Bill（^IRX），按同期历史收益率和实际跨日天数计息；参考数据缺失或零波动时不计算`,
+      hint: "与策略回测同口径：XIRR年化收益减区间平均美国13周 T-Bill（^IRX）利率，再除以曲线收益率总体标准差按实际样本数和年数估计的年化波动，不使用旁列年化波动率；不足90天、收益样本少于20个或零波动时不计算；缺失利率按0%处理，部分缺失取可用历史利率均值",
     },
     {
       key: "maxDrawdown",
@@ -715,33 +807,6 @@ async function loadList() {
 function select(value) {
   symbol.value = value;
 }
-function openStrategy(item) {
-  activeStrategy.value = {
-    name: item.name,
-    buys: item.buys.map((buy) => ({ date: buy.date, price: buy.price })),
-    sells: (item.sells || []).map((sell) => ({
-      date: sell.date,
-      price: sell.price,
-    })),
-    stats: (item.stats || []).map(({ label, value, className }) => ({
-      label,
-      value,
-      className: className || "",
-    })),
-    latestMult: item.latestMult ?? null,
-    latestZone: item.latestZone ?? null,
-    bands: (item.bands || []).map((band) => ({
-      date: band.date,
-      bottom: band.bottom,
-      top: band.top,
-      zone: band.zone,
-    })),
-  };
-  view.value = "chart";
-}
-function clearStrategyMarkers() {
-  activeStrategy.value = null;
-}
 function toggleMeasure() {
   measureMode.value = !measureMode.value;
   if (!measureMode.value) {
@@ -818,7 +883,9 @@ function marketOpen() {
   const minutes = parseInt(parts.hour, 10) * 60 + parseInt(parts.minute, 10);
   return minutes >= 570 && minutes <= 960;
 }
-watch([symbol, period], () => load());
+watch([symbol, period], () => {
+  load();
+});
 watch(interval, () => {
   hovered.value = null;
 });
@@ -903,38 +970,29 @@ onUnmounted(() => {
         ><strong>Asset<span>Wise</span></strong></a
       >
       <nav class="main-nav" aria-label="工作区视图">
-        <button :class="{ active: view === 'chart' }" @click="view = 'chart'">
-          <CandlestickChart :size="16" />行情图表
-        </button>
         <button
-          :class="{ active: view === 'strategy' }"
-          @click="view = 'strategy'"
+          v-for="item in orderedNavigation"
+          :key="item.id"
+          :data-view="item.id"
+          :class="{
+            active: view === item.id,
+            'nav-dragging': draggedNavigation === item.id,
+            'nav-drop-before':
+              navigationDrop === item.id && !navigationDropAfter,
+            'nav-drop-after': navigationDrop === item.id && navigationDropAfter,
+          }"
+          :aria-current="view === item.id ? 'page' : undefined"
+          :title="`${item.label}（拖动调整顺序）`"
+          draggable="true"
+          @click="view = item.id"
+          @dragstart="startNavigationDrag($event, item.id)"
+          @dragover="previewNavigationDrop($event, item.id)"
+          @dragleave="navigationDrop === item.id && (navigationDrop = null)"
+          @drop="dropNavigation($event, item.id)"
+          @dragend="endNavigationDrag"
+          @keydown="keyNavigationMove($event, item.id)"
         >
-          <Target :size="16" />交易策略
-        </button>
-        <button
-          :class="{ active: view === 'holdings' }"
-          @click="view = 'holdings'"
-        >
-          <BarChart3 :size="16" />持仓分析
-        </button>
-        <button :class="{ active: view === 'data' }" @click="view = 'data'">
-          <Table2 :size="16" />历史数据
-        </button>
-        <button
-          :class="{ active: view === 'correlation' }"
-          @click="view = 'correlation'"
-        >
-          <ScatterChart :size="16" />相关系数
-        </button>
-        <button :class="{ active: view === 'bill' }" @click="view = 'bill'">
-          <Receipt :size="16" />账单分析
-        </button>
-        <button
-          :class="{ active: view === 'treasury' }"
-          @click="view = 'treasury'"
-        >
-          <Landmark :size="16" />美债收益率
+          <component :is="item.icon" :size="16" />{{ item.label }}
         </button>
       </nav>
       <div class="header-right">
@@ -978,9 +1036,12 @@ onUnmounted(() => {
         <Search :size="17" /><strong>{{ ticker(symbol) }}</strong
         ><ChevronDown :size="13" />
       </button>
-      <span v-if="view === 'chart'" class="toolbar-separator"></span>
+      <span
+        v-if="view === 'chart' || view === 'strategy'"
+        class="toolbar-separator"
+      ></span>
       <div
-        v-if="view === 'chart'"
+        v-if="view === 'chart' || view === 'strategy'"
         class="intervals"
         role="group"
         aria-label="K线周期"
@@ -999,9 +1060,12 @@ onUnmounted(() => {
           {{ item.label }}
         </button>
       </div>
-      <span v-if="view === 'chart'" class="toolbar-separator"></span>
+      <span
+        v-if="view === 'chart' || view === 'strategy'"
+        class="toolbar-separator"
+      ></span>
       <div
-        v-if="view === 'chart'"
+        v-if="view === 'chart' || view === 'strategy'"
         ref="indicatorMenu"
         class="indicator-menu"
         @keydown.esc="indicatorOpen = false"
@@ -1247,6 +1311,7 @@ onUnmounted(() => {
             <CandleChart
               ref="chartRef"
               :bars="bars"
+              :interval="interval"
               :show-volume="showVolume"
               :show-average="showAverage"
               :average-periods="[20, 60, 120]"
@@ -1254,9 +1319,6 @@ onUnmounted(() => {
               :show-macd="showMacd"
               :macd="macd"
               :theme="theme"
-              :buy-markers="activeStrategy?.buys || []"
-              :sell-markers="activeStrategy?.sells || []"
-              :zone-bands="activeStrategy?.bands || []"
               :measure-mode="measureMode"
               @hover="hovered = $event"
               @measure="measureResult = $event"
@@ -1328,38 +1390,6 @@ onUnmounted(() => {
                 ✕
               </button>
             </div>
-            <div v-if="activeStrategy" class="strategy-markers-legend">
-              <span class="marker-arrow">▲</span>
-              {{ activeStrategy.name }} 买入点
-              <template v-if="activeStrategy.sells.length">
-                <span class="marker-arrow sell">▼</span>停止定投
-              </template>
-              <template v-if="activeStrategy.latestMult !== null">
-                <span class="legend-sep">·</span>
-                <span class="zone-dot bottom"></span>底部线
-                <span class="zone-dot top"></span>顶部线
-                <span
-                  class="zone-status"
-                  :class="`zone-${activeStrategy.latestZone}`"
-                  >{{ activeStrategy.latestMult.toFixed(2) }} 倍 ·
-                  {{
-                    {
-                      bottom: "底部区·便宜",
-                      top: "顶部区·贵",
-                      middle: "中间区",
-                    }[activeStrategy.latestZone] || activeStrategy.latestZone
-                  }}</span
-                >
-              </template>
-              <button
-                class="strategy-markers-clear"
-                aria-label="清除买入点标记"
-                title="清除买入点标记"
-                @click="clearStrategyMarkers"
-              >
-                ✕
-              </button>
-            </div>
           </div>
         </div>
 
@@ -1372,9 +1402,16 @@ onUnmounted(() => {
           :strategy-rows="strategyRows"
           :loading="loading"
           :error="error"
+          :bars="bars"
+          :interval="interval"
+          :theme="theme"
+          :show-average="showAverage"
+          :show-volume="showVolume"
+          :show-macd="showMacd"
+          :macd="macd"
           :interval-name="intervalName"
-          :active-name="activeStrategy?.name || ''"
-          @open="openStrategy"
+          :active-name="strategyName"
+          @select="strategyName = $event"
         />
 
         <HoldingsView
@@ -1474,24 +1511,7 @@ onUnmounted(() => {
           ></div>
           <div id="market-summary-content" class="market-summary-content">
             <section
-              v-if="view === 'chart' && activeStrategy?.stats?.length"
-              class="market-summary market-performance strategy-performance"
-              :aria-label="`${activeStrategy.name} 策略回测指标`"
-            >
-              <div :title="activeStrategy.name">
-                <span>当前策略</span>
-                <strong>{{ activeStrategy.name }}</strong>
-              </div>
-              <div
-                v-for="stat in activeStrategy.stats"
-                :key="stat.label"
-              >
-                <span>{{ stat.label }}</span>
-                <strong :class="stat.className">{{ stat.value }}</strong>
-              </div>
-            </section>
-            <section
-              v-else-if="view === 'chart'"
+              v-if="view === 'chart'"
               class="market-summary market-performance"
               aria-label="当前标的区间收益与风险指标"
               :aria-busy="loading"

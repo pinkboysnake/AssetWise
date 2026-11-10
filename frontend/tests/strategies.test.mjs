@@ -61,33 +61,45 @@ test("market metrics use sample daily volatility and accept a genuine zero T-Bil
   const dailyDeviation = Math.sqrt((0.15 ** 2 + 0.15 ** 2) / (2 - 1));
   const expectedVolatility = dailyDeviation * Math.sqrt(252);
   assert.ok(Math.abs(metrics.volatility - expectedVolatility) < 1e-12);
-  assert.ok(
-    Math.abs(metrics.sharpe - (-0.05 * 252) / expectedVolatility) < 1e-12,
-  );
+  assert.equal(metrics.sharpe, null);
   const crypto = marketMetrics(rows, "BTC-USD", bills);
   assert.ok(
     Math.abs(crypto.volatility / metrics.volatility - Math.sqrt(365 / 252)) <
       1e-12,
   );
-  assert.ok(
-    Math.abs(crypto.sharpe / metrics.sharpe - Math.sqrt(365 / 252)) < 1e-12,
-  );
+  assert.equal(crypto.sharpe, null);
 });
 
-test("market Sharpe uses prior T-Bill rates with calendar-day accrual and no future data", () => {
-  const rows = makeSeries(3, (index) => [100, 110, 88][index], "2026-11-06");
-  const bills = makeSeries(3, (index) => [5, 10, 50][index], "2026-11-06");
+test("market Sharpe uses capital annualization, average T-Bill rates and curve volatility", () => {
+  const rows = makeSeries(80, wave(0));
+  const bills = makeSeries(80, (index) => 3 + index / 40);
   const metrics = marketMetrics(rows, "^NDX", bills);
-  const excess = [0.1 - (1.05 ** (3 / 365) - 1), -0.2 - (1.1 ** (1 / 365) - 1)];
-  const average = (excess[0] + excess[1]) / 2;
-  const deviation = Math.sqrt(
-    (excess[0] - average) ** 2 + (excess[1] - average) ** 2,
+  const changes = rows
+    .slice(1)
+    .map((row, index) => row.close / rows[index].close - 1);
+  const average =
+    changes.reduce((sum, value) => sum + value, 0) / changes.length;
+  const years =
+    (Date.parse(rows.at(-1).date) - Date.parse(rows[0].date)) / DAY / 365;
+  const volatility = Math.sqrt(
+    changes.reduce((sum, value) => sum + (value - average) ** 2, 0) / years,
   );
-  const expected = (average * Math.sqrt(252)) / deviation;
+  const riskFree =
+    bills.reduce((sum, row) => sum + row.close, 0) / bills.length / 100;
+  const annualized = xirr([
+    { date: rows[0].date, amount: -10000 },
+    {
+      date: rows.at(-1).date,
+      amount: (10000 * rows.at(-1).close) / rows[0].close,
+    },
+  ]);
+  const expected = (annualized - riskFree) / volatility;
   assert.ok(Math.abs(metrics.sharpe - expected) < 1e-12);
-  const changedFuture = bills.map((row, index) =>
-    index === 2 ? { ...row, close: 99 } : row,
-  );
+  assert.equal(marketMetrics(rows, "BTC-USD", bills).sharpe, metrics.sharpe);
+  const changedFuture = [
+    ...bills,
+    { ...bills.at(-1), date: "2030-01-01", close: 99 },
+  ];
   assert.equal(
     marketMetrics(rows, "^NDX", changedFuture).sharpe,
     metrics.sharpe,
@@ -100,15 +112,42 @@ test("market Sharpe uses prior T-Bill rates with calendar-day accrual and no fut
   assert.equal(marketMetrics(rows, "^NDX", reversed).sharpe, metrics.sharpe);
 });
 
-test("market Sharpe stays unavailable without historical T-Bill coverage", () => {
-  const rows = makeSeries(3, (index) => [100, 110, 88][index]);
-  for (const bills of [[], flat(5)(3).slice(1), [{ ...rows[0], close: NaN }]]) {
+test("market Sharpe uses zero for missing rates and averages available historical rates", () => {
+  const rows = makeSeries(80, wave(0));
+  const zeroRate = marketMetrics(rows, "AAPL", flat(0)(80));
+  for (const bills of [
+    [],
+    [{ ...rows[0], close: NaN }],
+    [{ ...rows[0], date: "2030-01-01", close: 5 }],
+  ]) {
     const metrics = marketMetrics(rows, "AAPL", bills);
-    assert.equal(metrics.sharpe, null);
+    assert.ok(Number.isFinite(metrics.sharpe));
+    assert.equal(metrics.sharpe, zeroRate.sharpe);
     assert.ok(Number.isFinite(metrics.annualized));
     assert.ok(Number.isFinite(metrics.volatility));
     assert.ok(Number.isFinite(metrics.maxDrawdown));
   }
+  assert.equal(
+    marketMetrics(rows, "AAPL", flat(5)(80).slice(1)).sharpe,
+    marketMetrics(rows, "AAPL", flat(5)(80)).sharpe,
+  );
+});
+
+test("market Sharpe follows capital sample and 90-day minimums", () => {
+  const rows = makeSeries(21, (index) => (index % 2 ? 110 : 100));
+  rows.forEach((row, index) => {
+    row.date = new Date(Date.parse("2025-01-01") + index * 5 * DAY)
+      .toISOString()
+      .slice(0, 10);
+  });
+  assert.ok(Number.isFinite(marketMetrics(rows, "AAPL").sharpe));
+  assert.equal(marketMetrics(rows.slice(1), "AAPL").sharpe, null);
+  rows.at(-1).date = "2025-04-01";
+  rows[19].date = "2025-03-30";
+  rows[18].date = "2025-03-29";
+  assert.ok(Number.isFinite(marketMetrics(rows, "AAPL").sharpe));
+  rows.at(-1).date = "2025-03-31";
+  assert.equal(marketMetrics(rows, "AAPL").sharpe, null);
 });
 
 test("market metrics keep flat prices, insufficient history and yield indices honest", () => {
@@ -161,6 +200,188 @@ function reference(count) {
   };
 }
 
+test("every strategy marker matches its symbol's daily close and selected backtest window", () => {
+  const mismatches = [];
+  for (const symbol of ["^NDX", "AAPL", "BTC-USD"]) {
+    const series = makeSeries(
+      1500,
+      (index) => 100 * 1.00005 ** index * (1 + 0.35 * Math.sin(index / 70)),
+    );
+    const refs = { ...reference(1500), [symbol]: series };
+    const windowStart = series[800].date;
+    const closes = new Map(series.map((row) => [row.date, row.close]));
+    const strategies = buildStrategies({
+      series,
+      windowStart,
+      symbol,
+      label: symbol,
+      reference: refs,
+    });
+    for (const item of strategies) {
+      for (const type of ["buys", "sells"]) {
+        const invalid = (item[type] || []).filter(
+          (point) =>
+            point.date < windowStart ||
+            point.date > series.at(-1).date ||
+            !closes.has(point.date) ||
+            Math.abs(point.price - closes.get(point.date)) > 1e-8,
+        );
+        if (invalid.length)
+          mismatches.push({
+            symbol,
+            strategy: item.name,
+            type,
+            count: invalid.length,
+            first: invalid[0],
+            expected: closes.get(invalid[0].date),
+          });
+      }
+    }
+  }
+  assert.deepEqual(mismatches, []);
+});
+
+test("weekly DCA uses the final actual session of each week including Friday holidays and crypto weekends", () => {
+  const crypto = Array.from({ length: 900 }, (_, index) => {
+    const close = 1000 - index;
+    return {
+      date: new Date(Date.parse("2020-01-01") + index * DAY)
+        .toISOString()
+        .slice(0, 10),
+      open: close,
+      high: close,
+      low: close,
+      close,
+      volume: 100,
+    };
+  });
+  const stocks = makeSeries(900, (index) => 1000 - index).filter(
+    (row, index) =>
+      new Date(`${row.date}T00:00:00Z`).getUTCDay() !== 5 || index % 15 !== 14,
+  );
+  for (const [symbol, series] of [
+    ["AAPL", stocks],
+    ["BTC-USD", crypto],
+  ]) {
+    const weekOf = (value) => {
+      const date = new Date(`${value}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+      return date.toISOString().slice(0, 10);
+    };
+    const finalSessions = new Map(series.map((row) => [weekOf(row.date), row]));
+    const item = buildStrategies({
+      series,
+      windowStart: series[0].date,
+      symbol,
+      label: symbol,
+      reference: {},
+    }).find((item) => item.name === "我的策略·周线120均线定投");
+    assert.ok(item.buys.length > 0);
+    assert.equal(
+      new Set(item.buys.map((point) => weekOf(point.date))).size,
+      item.buys.length,
+    );
+    for (const point of item.buys) {
+      const expected = finalSessions.get(weekOf(point.date));
+      assert.equal(point.date, expected.date);
+      assert.equal(point.price, expected.close);
+    }
+  }
+});
+
+test("appending future prices does not change completed historical buy and sell signals", () => {
+  const series = makeSeries(
+    1500,
+    (index) => 100 * (1 + 0.35 * Math.sin(index / 70)),
+  );
+  const referenceRows = { ...reference(1500), "^NDX": series };
+  const before = series.slice(0, 1000);
+  const windowStart = series[650].date;
+  const cutoff = before.at(-1).date;
+  const build = (rows) =>
+    buildStrategies({
+      series: rows,
+      windowStart,
+      symbol: "^NDX",
+      label: "NDX",
+      reference: referenceRows,
+    });
+  const full = new Map(build(series).map((item) => [item.name, item]));
+  for (const item of build(before)) {
+    for (const type of ["buys", "sells"])
+      assert.deepEqual(
+        (full.get(item.name)[type] || []).filter(
+          (point) => point.date <= cutoff,
+        ),
+        item[type] || [],
+        `${item.name} ${type}`,
+      );
+  }
+});
+
+test("BTC stop markers pause contributions without liquidating existing shares", () => {
+  const series = Array.from({ length: 3000 }, (_, index) => {
+    const close = 100 * 1.0001 ** index * (1 + 0.5 * Math.sin(index / 180));
+    return {
+      date: new Date(Date.parse("2016-01-01") + index * DAY)
+        .toISOString()
+        .slice(0, 10),
+      open: close,
+      high: close,
+      low: close,
+      close,
+      volume: 1000,
+    };
+  });
+  const item = buildStrategies({
+    series,
+    windowStart: series[1200].date,
+    symbol: "BTC-USD",
+    label: "BTC",
+    reference: {},
+  }).find((item) => item.name === "BTC·156周均线倍数定投");
+  assert.ok(item.buys.length > 0);
+  assert.ok(item.sells.length > 0);
+  assert.ok(item.sells.every((point) => point.action === "stop"));
+  const invested = item.buys.length * 100;
+  const shares = item.buys.reduce(
+    (sum, point) => sum + (100 * (1 - FEE_RATE)) / point.price,
+    0,
+  );
+  assert.ok(
+    Math.abs(item.profit - (shares * series.at(-1).close - invested)) < 1e-8,
+  );
+});
+
+test("pair strategy distinguishes short entries, covers, long entries and sales", () => {
+  const series = makeSeries(
+    900,
+    (index) => 100 * (1 + 0.3 * Math.sin(index / 15)),
+  );
+  const item = buildStrategies({
+    series,
+    windowStart: series[100].date,
+    symbol: "AAPL",
+    label: "AAPL",
+    reference: { "^NDX": flat(100)(900) },
+  }).find((item) => item.name === "配对交易·统计套利");
+  assert.ok(item.sells.some((point) => point.action === "short"));
+  assert.ok(item.buys.some((point) => point.action === "cover"));
+  let position = 0;
+  const points = [...item.buys, ...item.sells].sort((left, right) =>
+    left.date.localeCompare(right.date),
+  );
+  for (const point of points) {
+    if (point.action === "buy" || point.action === "short") {
+      assert.equal(position, 0);
+      position = point.action === "buy" ? 1 : -1;
+    } else {
+      assert.equal(position, point.action === "sell" ? 1 : -1);
+      position = 0;
+    }
+  }
+});
+
 test("xirr matches simple annual returns", () => {
   const rate = xirr([
     { date: "2021-01-01", amount: -100 },
@@ -186,12 +407,22 @@ test("builds every strategy with finite metrics and unique names", () => {
     label: "苹果",
     reference: reference(count),
   });
-  assert.equal(list.length, 21);
+  assert.equal(list.length, 32);
   assert.equal(new Set(list.map((item) => item.name)).size, list.length);
   for (const item of list) {
-    assert.ok(Number.isFinite(item.return), `${item.name} return`);
-    assert.ok(Number.isFinite(item.profit), `${item.name} profit`);
-    assert.ok(Number.isFinite(item.annualized), `${item.name} annualized`);
+    const inactiveDca = item.group === "定投类" && !item.buys.length;
+    assert.ok(
+      inactiveDca ? item.return === null : Number.isFinite(item.return),
+      `${item.name} return`,
+    );
+    assert.ok(
+      inactiveDca ? item.profit === null : Number.isFinite(item.profit),
+      `${item.name} profit`,
+    );
+    assert.ok(
+      inactiveDca ? item.annualized === null : Number.isFinite(item.annualized),
+      `${item.name} annualized`,
+    );
     const text = JSON.stringify([item.stats, item.rows, item.latest]);
     assert.doesNotMatch(text, /NaN|undefined|Infinity/, item.name);
   }

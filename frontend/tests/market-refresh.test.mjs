@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { compileScript, parse } from "@vue/compiler-sfc";
-import { computed, createSSRApp, markRaw, reactive, ref } from "vue";
+import { computed, createSSRApp, markRaw, nextTick, reactive, ref } from "vue";
 import { renderToString } from "@vue/server-renderer";
-import { number, percentText } from "../src/format.js";
+import { barTime, number, percentText } from "../src/format.js";
 import { cleanRows, marketMetrics } from "../src/strategies.js";
 
 const source = readFileSync(
@@ -34,6 +34,372 @@ const functions = script.scriptSetupAst
 function bar(date, close) {
   return { date, open: close, high: close, low: close, close, volume: 100 };
 }
+
+test("strategy chart markers stay on the actual day or containing week/month without shifting", () => {
+  const source = readFileSync(
+    new URL("../src/components/CandleChart.vue", import.meta.url),
+    "utf8",
+  );
+  const { descriptor } = parse(source);
+  const script = compileScript(descriptor, { id: "strategy-marker-test" });
+  const declaration = script.scriptSetupAst.find(
+    (node) =>
+      node.type === "FunctionDeclaration" && node.id.name === "setMarkers",
+  );
+  let markers;
+  let markerPlugins = 0;
+  const state = {
+    chart: {},
+    candles: {},
+    strategyMarkers: null,
+    props: {
+      interval: "D",
+      bars: [bar("2026-11-06", 100), bar("2026-11-09", 110)],
+      buyMarkers: [],
+      sellMarkers: [],
+    },
+    themePalette: () => ({}),
+    barTime,
+    createSeriesMarkers: (_series, result) => {
+      markerPlugins++;
+      markers = result;
+      return {
+        setMarkers: (result) => {
+          markers = result;
+        },
+      };
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(
+    descriptor.scriptSetup.content.slice(declaration.start, declaration.end),
+    state,
+  );
+  state.props.buyMarkers = [
+    { date: "2026-10-30", price: 90 },
+    { date: "2026-11-06", price: 100 },
+    { date: "2026-11-07", price: 105 },
+    { date: "2026-11-10", price: 115 },
+  ];
+  state.setMarkers();
+  assert.deepEqual(
+    Array.from(markers, (marker) => marker.time),
+    ["2026-11-06"],
+  );
+  assert.equal(markers[0].position, "atPriceBottom");
+  assert.equal(markers[0].price, 100);
+  state.props.interval = "W";
+  state.props.bars = [bar("2026-11-02", 100), bar("2026-11-09", 110)];
+  state.props.buyMarkers = [
+    { date: "2026-11-06", price: 100 },
+    { date: "2026-11-09", price: 110 },
+  ];
+  state.setMarkers();
+  assert.deepEqual(
+    Array.from(markers, (marker) => marker.time),
+    ["2026-11-02", "2026-11-09"],
+  );
+  state.props.interval = "M";
+  state.props.bars = [bar("2026-10-01", 90), bar("2026-11-01", 110)];
+  state.props.buyMarkers = [
+    { date: "2026-11-06", price: 100 },
+    { date: "2026-11-09", price: 110 },
+  ];
+  state.setMarkers();
+  assert.deepEqual(
+    Array.from(markers, (marker) => marker.time),
+    ["2026-11-01"],
+  );
+  assert.equal(markers[0].text, "买×2");
+  assert.equal(markers[0].price, 100);
+  state.props.interval = "D";
+  state.props.bars = [bar("2026-11-06", 100), bar("2026-11-09", 110)];
+  state.props.buyMarkers = [];
+  state.props.sellMarkers = [
+    { date: "2026-11-06", action: "stop", price: 100 },
+    { date: "2026-11-09", price: 110 },
+  ];
+  state.setMarkers();
+  assert.deepEqual(
+    Array.from(markers, (marker) => marker.text),
+    ["停", "卖"],
+  );
+  assert.deepEqual(
+    Array.from(markers, (marker) => marker.shape),
+    ["square", "arrowDown"],
+  );
+  assert.deepEqual(
+    Array.from(markers, (marker) => [marker.position, marker.price]),
+    [
+      ["atPriceMiddle", 100],
+      ["atPriceTop", 110],
+    ],
+  );
+  state.props.sellMarkers = [];
+  state.setMarkers();
+  assert.equal(markers.length, 0);
+  assert.equal(markerPlugins, 1);
+});
+
+test("strategy markers stay on the strategy page and follow range or interval changes", () => {
+  const template = descriptor.template.content;
+  assert.doesNotMatch(descriptor.scriptSetup.content, /view\.value = "chart"/);
+  assert.doesNotMatch(template, /buy-markers|sell-markers|zone-bands/);
+  assert.match(template, /:active-name="strategyName"/);
+  assert.match(template, /@select="strategyName = \$event"/);
+  assert.match(
+    template,
+    /<StrategyView[^>]*:bars="bars"[^>]*:interval="interval"/,
+  );
+  assert.match(
+    template,
+    /v-if="view === 'chart' \|\| view === 'strategy'"\s+class="intervals"/,
+  );
+  assert.match(
+    template,
+    /v-if="view === 'chart' \|\| view === 'strategy'"\s+ref="indicatorMenu"/,
+  );
+  assert.match(
+    template,
+    /<StrategyView[^>]*:show-average="showAverage"[^>]*:show-volume="showVolume"[^>]*:show-macd="showMacd"[^>]*:macd="macd"/,
+  );
+
+  const { descriptor: strategyView } = parse(
+    readFileSync(
+      new URL("../src/components/StrategyView.vue", import.meta.url),
+      "utf8",
+    ),
+  );
+  const view = strategyView.template.content;
+  const card = view.match(/<section\s[^>]*class="strategy-card"[^>]*>/)?.[0];
+  assert.ok(card);
+  assert.doesNotMatch(card, /@click|@keydown/);
+  assert.match(
+    view,
+    /<button[^>]*class="strategy-open"[^>]*@click="emit\('select', item\.name\)"/,
+  );
+  assert.match(
+    view,
+    /<CandleChart[^>]*:interval="interval"[^>]*:buy-markers="selected\.buys"/,
+  );
+  assert.match(
+    view,
+    /<CandleChart[^>]*:show-average="showAverage"[^>]*:show-volume="showVolume"[^>]*:show-macd="showMacd"[^>]*:macd="macd"/,
+  );
+  assert.match(view, /class="volume-legend"/);
+  assert.match(view, /class="macd-legend"/);
+
+  const viewScript = compileScript(strategyView, {
+    id: "strategy-select-test",
+  });
+  const declaration = viewScript.scriptSetupAst.find(
+    (node) =>
+      node.type === "VariableDeclaration" &&
+      node.declarations[0].id.name === "selected",
+  );
+  const state = {
+    props: { activeName: "" },
+    strategies: { value: [] },
+    ranked: { value: [] },
+    computed: (getter) => ({
+      get value() {
+        return getter();
+      },
+    }),
+  };
+  vm.createContext(state);
+  vm.runInContext(
+    `${strategyView.scriptSetup.content.slice(declaration.start, declaration.end)}; this.selected = selected;`,
+    state,
+  );
+  const preset = { name: "preset", latest: { type: "info" }, buys: [] };
+  const oneYear = {
+    name: "MA",
+    latest: { type: "buy" },
+    buys: [{ date: "2026-01-02" }],
+  };
+  const top = { name: "top", latest: { type: "buy" }, buys: [] };
+  state.strategies.value = [preset, top, oneYear];
+  state.ranked.value = [preset, top, oneYear];
+  assert.equal(state.selected.value.name, "top");
+  state.props.activeName = "MA";
+  assert.equal(state.selected.value.buys[0].date, "2026-01-02");
+  const threeYears = { ...oneYear, buys: [{ date: "2024-01-02" }] };
+  state.strategies.value = [preset, top, threeYears];
+  assert.equal(state.selected.value.buys[0].date, "2024-01-02");
+  state.props.activeName = "preset";
+  assert.equal(state.selected.value.name, "top");
+});
+
+function navigationState(saved = null, blocked = false) {
+  const stored = new Map([["assetwise.navigationOrder", saved]]);
+  const state = {
+    ref,
+    computed,
+    markRaw,
+    nextTick,
+    view: ref("chart"),
+    stored,
+    localStorage: {
+      getItem: (key) => {
+        if (blocked) throw new Error("blocked");
+        return stored.get(key);
+      },
+      setItem: (key, value) => {
+        if (blocked) throw new Error("blocked");
+        stored.set(key, value);
+      },
+    },
+  };
+  for (const icon of [
+    "CandlestickChart",
+    "Target",
+    "BarChart3",
+    "Table2",
+    "ScatterChart",
+    "Receipt",
+    "Landmark",
+  ])
+    state[icon] = { render: () => null };
+  const navigationNames = new Set([
+    "navigationItems",
+    "navigationOrder",
+    "orderedNavigation",
+    "draggedNavigation",
+    "navigationDrop",
+    "navigationDropAfter",
+    "loadNavigationOrder",
+    "reorderNavigation",
+    "startNavigationDrag",
+    "previewNavigationDrop",
+    "endNavigationDrag",
+    "dropNavigation",
+    "keyNavigationMove",
+  ]);
+  const code = script.scriptSetupAst
+    .filter((node) =>
+      node.type === "VariableDeclaration"
+        ? node.declarations.some((item) => navigationNames.has(item.id.name))
+        : node.type === "FunctionDeclaration" &&
+          navigationNames.has(node.id.name),
+    )
+    .map((node) => descriptor.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  vm.createContext(state);
+  vm.runInContext(
+    `${code}; Object.assign(this, { navigationOrder, orderedNavigation, draggedNavigation, navigationDrop, navigationDropAfter });`,
+    state,
+  );
+  return state;
+}
+
+test("navigation order restores valid saved tabs and recovers from malformed or blocked storage", () => {
+  const defaults = [
+    "chart",
+    "strategy",
+    "holdings",
+    "data",
+    "correlation",
+    "bill",
+    "treasury",
+  ];
+  for (const saved of [null, "invalid JSON", "{}", "null"])
+    assert.deepEqual(
+      Array.from(navigationState(saved).navigationOrder.value),
+      defaults,
+    );
+  const state = navigationState('["treasury","chart","treasury","removed"]');
+  assert.deepEqual(Array.from(state.navigationOrder.value), [
+    "treasury",
+    "chart",
+    "strategy",
+    "holdings",
+    "data",
+    "correlation",
+    "bill",
+  ]);
+  assert.deepEqual(
+    Array.from(navigationState(null, true).navigationOrder.value),
+    defaults,
+  );
+});
+
+test("navigation drag supports insertion on either side without switching the selected page", async () => {
+  const state = navigationState();
+  const event = {
+    clientX: 190,
+    preventDefault() {},
+    currentTarget: { getBoundingClientRect: () => ({ left: 100, width: 100 }) },
+    dataTransfer: {
+      setData(type, value) {
+        assert.equal(type, "text/plain");
+        assert.equal(value, "chart");
+      },
+    },
+  };
+  state.startNavigationDrag(event, "chart");
+  state.previewNavigationDrop(event, "treasury");
+  assert.equal(state.navigationDrop.value, "treasury");
+  assert.equal(state.navigationDropAfter.value, true);
+  assert.equal(state.navigationOrder.value[0], "chart");
+  state.dropNavigation(event, "treasury");
+  assert.equal(state.navigationOrder.value.at(-1), "chart");
+  assert.equal(state.view.value, "chart");
+  assert.equal(state.draggedNavigation.value, null);
+  assert.equal(state.navigationDrop.value, null);
+  const saved = state.stored.get("assetwise.navigationOrder");
+  assert.deepEqual(
+    Array.from(navigationState(saved).navigationOrder.value),
+    Array.from(state.navigationOrder.value),
+  );
+  state.startNavigationDrag(event, "chart");
+  state.dropNavigation({ ...event, clientX: 110 }, "strategy");
+  assert.equal(state.navigationOrder.value[0], "chart");
+  const snapshot = Array.from(state.navigationOrder.value);
+  state.dropNavigation(event, "bill");
+  state.reorderNavigation("unknown", "chart");
+  assert.deepEqual(Array.from(state.navigationOrder.value), snapshot);
+  state.startNavigationDrag(event, "chart");
+  state.previewNavigationDrop(event, "bill");
+  state.endNavigationDrag();
+  assert.deepEqual(Array.from(state.navigationOrder.value), snapshot);
+  let focused = false;
+  state.keyNavigationMove(
+    {
+      altKey: true,
+      key: "ArrowRight",
+      preventDefault() {},
+      currentTarget: {
+        focus() {
+          focused = true;
+        },
+      },
+    },
+    "chart",
+  );
+  await nextTick();
+  assert.equal(state.navigationOrder.value[1], "chart");
+  assert.equal(focused, true);
+  const blocked = navigationState(null, true);
+  blocked.reorderNavigation("chart", "treasury", true);
+  assert.equal(blocked.navigationOrder.value.at(-1), "chart");
+  const template = descriptor.template.content.match(
+    /<nav class="main-nav"[\s\S]*?<\/nav>/,
+  )?.[0];
+  assert.ok(template);
+  const html = await renderToString(
+    createSSRApp({
+      template,
+      setup: () => ({ ...state, orderedNavigation: state.orderedNavigation }),
+    }),
+  );
+  assert.equal((html.match(/<button\b/g) || []).length, 7);
+  assert.equal((html.match(/draggable="true"/g) || []).length, 7);
+  assert.match(html, /aria-current="page"/);
+  assert.ok(
+    html.indexOf('data-view="strategy"') < html.indexOf('data-view="chart"'),
+  );
+});
 
 test("market summary resizes vertically within bounds, persists height and resets", () => {
   const functions = script.scriptSetupAst
@@ -125,6 +491,99 @@ test("market summary resizes vertically within bounds, persists height and reset
   assert.match(descriptor.template.content, /@dblclick="resetSummaryResize"/);
 });
 
+test("strategy chart resizes vertically by dragging its bottom edge and persists height", () => {
+  const { descriptor: strategyView } = parse(
+    readFileSync(
+      new URL("../src/components/StrategyView.vue", import.meta.url),
+      "utf8",
+    ),
+  );
+  const viewScript = compileScript(strategyView, {
+    id: "strategy-resize-test",
+  });
+  const functions = viewScript.scriptSetupAst
+    .filter(
+      (node) =>
+        node.type === "FunctionDeclaration" &&
+        /Chart(Resize|Height)|chartHeightLimit/.test(node.id.name),
+    )
+    .map((node) => strategyView.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  const stored = new Map();
+  const plot = { offsetHeight: 300, closest: () => ({ clientHeight: 600 }) };
+  const state = {
+    CHART_HEIGHT_KEY: "assetwise.strategyChartHeight",
+    MIN_CHART_HEIGHT: 160,
+    plotArea: { value: plot },
+    chartHeight: { value: 0 },
+    chartCollapsed: { value: false },
+    chartDrag: null,
+    localStorage: {
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: (key) => stored.delete(key),
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(functions, state);
+  let captured;
+  const event = {
+    button: 0,
+    clientY: 400,
+    pointerId: 3,
+    currentTarget: { setPointerCapture: (value) => (captured = value) },
+  };
+  state.startChartResize(event);
+  assert.equal(captured, 3);
+  state.moveChartResize({ clientY: 450 });
+  assert.equal(state.chartHeight.value, 350);
+  state.moveChartResize({ clientY: 2000 });
+  assert.equal(state.chartHeight.value, 510);
+  state.moveChartResize({ clientY: 200 });
+  assert.equal(state.chartHeight.value, 160);
+  assert.equal(state.chartCollapsed.value, false);
+  state.moveChartResize({ clientY: 0 });
+  assert.equal(state.chartCollapsed.value, true);
+  state.endChartResize();
+  assert.equal(stored.get("assetwise.strategyChartHeight"), "0");
+  state.moveChartResize({ clientY: 450 });
+  assert.equal(state.chartCollapsed.value, true);
+  state.startChartResize(event);
+  state.moveChartResize({ clientY: 450 });
+  assert.equal(state.chartCollapsed.value, true);
+  state.moveChartResize({ clientY: 500 });
+  assert.equal(state.chartCollapsed.value, false);
+  assert.equal(state.chartHeight.value, 160);
+  state.endChartResize();
+  assert.equal(stored.get("assetwise.strategyChartHeight"), "160");
+  const key = (name) =>
+    state.keyChartResize({ ...event, key: name, preventDefault() {} });
+  plot.offsetHeight = 160;
+  key("ArrowUp");
+  assert.equal(state.chartCollapsed.value, true);
+  assert.equal(stored.get("assetwise.strategyChartHeight"), "0");
+  key("ArrowDown");
+  assert.equal(state.chartCollapsed.value, false);
+  assert.equal(state.chartHeight.value, 160);
+  plot.offsetHeight = 300;
+  key("ArrowDown");
+  assert.equal(state.chartHeight.value, 316);
+  state.chartCollapsed.value = true;
+  state.resetChartResize();
+  assert.equal(state.chartCollapsed.value, false);
+  assert.equal(state.chartHeight.value, 0);
+  assert.equal(stored.has("assetwise.strategyChartHeight"), false);
+  state.startChartResize({ ...event, button: 2 });
+  state.moveChartResize({ clientY: 450 });
+  assert.equal(state.chartHeight.value, 0);
+  const template = strategyView.template.content;
+  assert.match(
+    template,
+    /class="strategy-chart-resize"[\s\S]*?@pointerdown="startChartResize"/,
+  );
+  assert.match(template, /@dblclick="resetChartResize"/);
+  assert.match(template, /ref="plotArea"/);
+});
+
 test("market chart renders four daily metrics and updates for data, symbol and loading", async () => {
   const declarations = script.scriptSetupAst
     .filter(
@@ -152,6 +611,16 @@ test("market chart renders four daily metrics and updates for data, symbol and l
     interval: ref("D"),
     referenceRows: reactive({}),
   };
+  state.rows.value = Array.from({ length: 25 }, (_, index) => {
+    const date = new Date(Date.parse("2025-01-01") + index * 15 * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    return bar(
+      date,
+      index <= 12 ? 100 - (index * 20) / 12 : 80 + ((index - 12) * 30) / 12,
+    );
+  });
+  state.rows.value.at(-1).date = "2026-01-01";
   vm.createContext(state);
   vm.runInContext(
     `${declarations}; Object.assign(this, { chartMetrics, marketStats });`,
@@ -165,7 +634,13 @@ test("market chart renders four daily metrics and updates for data, symbol and l
   assert.equal(stats[0].display, "+10.00%");
   assert.equal(stats[3].display, "-20.00%");
   assert.match(stats[2].hint, /T-Bill.*\^IRX/);
-  assert.equal(stats[2].display, number(null));
+  assert.match(stats[2].hint, /XIRR/);
+  assert.match(stats[2].hint, /不足90天/);
+  assert.match(stats[2].hint, /缺失利率按0%/);
+  assert.equal(
+    stats[2].display,
+    number(marketMetrics(state.rows.value, "AAPL").sharpe),
+  );
   state.interval.value = "M";
   assert.equal(state.marketStats.value, stats);
   state.referenceRows["^IRX"] = state.rows.value.map((row) => ({
@@ -183,11 +658,11 @@ test("market chart renders four daily metrics and updates for data, symbol and l
   assert.equal(state.marketStats.value[2].display, number(expectedSharpe));
   assert.ok(Number.isFinite(expectedSharpe));
   const section = descriptor.template.content.match(
-    /<section\s+v-if="view === 'chart'"\s+class="market-summary market-performance"[\s\S]*?<\/section>/,
+    /<section\s+v-(?:else-)?if="view === 'chart'"\s+class="market-summary market-performance"[\s\S]*?<\/section>/,
   )?.[0];
   assert.ok(section);
   const app = createSSRApp({
-    template: section,
+    template: section.replace("v-else-if=", "v-if="),
     setup: () => ({ ...state, view: "chart", marketStats: state.marketStats }),
   });
   const html = await renderToString(app);
