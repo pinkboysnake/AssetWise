@@ -194,7 +194,9 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d", *, base_u
         raise ValueError("Provider returned an error")
     instrument = chart["result"][0]
     metadata = instrument["meta"]
-    if metadata.get("symbol", "").upper() != symbol:
+    returned = metadata.get("symbol", "").upper()
+    # Yahoo 有时把 JPY=X 这类外汇报成 USDJPY=X
+    if returned != symbol and not (symbol.endswith("=X") and returned == f"USD{symbol}"):
         raise ValueError("Provider returned a different symbol")
     if metadata.get("dataGranularity", interval) != interval:
         raise ValueError("Provider returned a different interval")

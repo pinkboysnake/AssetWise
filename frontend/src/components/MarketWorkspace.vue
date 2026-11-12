@@ -11,6 +11,7 @@ import {
 import {
   Activity,
   ArrowDownToLine,
+  Banknote,
   BarChart3,
   Camera,
   CandlestickChart,
@@ -46,6 +47,7 @@ import TreasuryYields from "./TreasuryYields.vue";
 import HoldingsView from "./HoldingsView.vue";
 import StrategyView from "./StrategyView.vue";
 import CorrelationView from "./CorrelationView.vue";
+import FxRates from "./FxRates.vue";
 import {
   fetchNAS100Data,
   fetchStockData,
@@ -74,6 +76,7 @@ const navigationItems = [
   { id: "correlation", label: "相关系数", icon: ScatterChart },
   { id: "bill", label: "账单分析", icon: Receipt },
   { id: "treasury", label: "美债收益率", icon: Landmark },
+  { id: "fx", label: "汇率", icon: Banknote },
 ].map((item) => ({ ...item, icon: markRaw(item.icon) }));
 function loadNavigationOrder() {
   const defaults = navigationItems.map((item) => item.id);
@@ -151,7 +154,7 @@ function keyNavigationMove(event, id) {
   nextTick(() => button.focus());
 }
 const pageView = computed(() =>
-  ["bill", "treasury", "correlation"].includes(view.value),
+  ["bill", "treasury", "correlation", "fx"].includes(view.value),
 );
 const strategyName = ref("");
 const measureMode = ref(false);
@@ -1147,6 +1150,7 @@ onUnmounted(() => {
     <BillAnalysis v-if="view === 'bill'" />
     <TreasuryYields v-if="view === 'treasury'" :theme="theme" />
     <CorrelationView v-if="view === 'correlation'" />
+    <FxRates v-if="view === 'fx'" />
 
     <div
       v-show="!pageView"

@@ -85,18 +85,28 @@ const groupOptions = computed(() => {
   }
   return Array.from(counts, ([name, count]) => ({ name, count }));
 });
-// 按年化收益排序：定投与本金类口径统一；不足 3 个月无法年化的排在后面
-const ranked = computed(() =>
-  strategies.value
+const SORT_KEYS = { annualized: "年化收益", return: "总收益" };
+const SORT_KEY = "assetwise.strategySort";
+const sortBy = ref(
+  SORT_KEYS[localStorage.getItem(SORT_KEY)]
+    ? localStorage.getItem(SORT_KEY)
+    : "annualized",
+);
+watch(sortBy, (value) => localStorage.setItem(SORT_KEY, value));
+// 主键缺失（如不足 3 个月无法年化）的排在后面，再按另一口径排
+const ranked = computed(() => {
+  const primary = sortBy.value;
+  const secondary = primary === "annualized" ? "return" : "annualized";
+  return strategies.value
     .filter(
       (item) => !strategyGroup.value || item.group === strategyGroup.value,
     )
     .sort(
       (left, right) =>
-        (right.annualized ?? -Infinity) - (left.annualized ?? -Infinity) ||
-        (right.return ?? -Infinity) - (left.return ?? -Infinity),
-    ),
-);
+        (right[primary] ?? -Infinity) - (left[primary] ?? -Infinity) ||
+        (right[secondary] ?? -Infinity) - (left[secondary] ?? -Infinity),
+    );
+});
 // 按名称从最新回测结果里取，切换范围或标的后标记自动更新；未选时显示排名第一的策略
 const selected = computed(() => {
   const charted = strategies.value.filter(
@@ -275,14 +285,20 @@ async function save() {
           {{ group.name }} ({{ group.count }})
         </option>
       </select>
+      <select v-model="sortBy" class="strategy-filter" aria-label="排序方式">
+        <option v-for="(text, key) in SORT_KEYS" :key="key" :value="key">
+          按{{ text }}排序
+        </option>
+      </select>
       <span
         ><span class="strategy-count" role="status"
           >共 {{ strategies.length }} 个策略<template v-if="strategyGroup">
             · 当前显示 {{ ranked.length }} 个</template
           ></span
         >
-        · 基于 {{ rows.length }} 个交易日 · {{ intervalName }} · 按年化收益排序
-        · 仅用于研究，非投资建议</span
+        · 基于 {{ rows.length }} 个交易日 · {{ intervalName }} · 按{{
+          SORT_KEYS[sortBy]
+        }}排序 · 仅用于研究，非投资建议</span
       >
       <span
         v-if="saveState.text"
