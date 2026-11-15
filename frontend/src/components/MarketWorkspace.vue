@@ -157,6 +157,7 @@ const pageView = computed(() =>
   ["bill", "treasury", "correlation", "fx"].includes(view.value),
 );
 const strategyName = ref("");
+const strategyDescription = ref(null);
 const measureMode = ref(false);
 const measureResult = ref(null);
 const showVolume = ref(true);
@@ -244,6 +245,10 @@ const summaryHeight = ref(
   Number(localStorage.getItem("assetwise.summaryHeight")) || 0,
 );
 let summaryDrag = null;
+const strategySummaryHeight = ref(
+  Number(localStorage.getItem("assetwise.strategySummaryHeight")) || 0,
+);
+let strategySummaryDrag = null;
 function summaryResizeLimit(panel) {
   const chartHeight =
     panel.parentElement.querySelector(".chart-surface")?.offsetHeight || 0;
@@ -294,6 +299,58 @@ function keySummaryResize(event) {
   const next = panel.offsetHeight + (event.key === "ArrowUp" ? 16 : -16);
   summaryHeight.value = Math.min(Math.max(next, 48), summaryResizeLimit(panel));
   localStorage.setItem("assetwise.summaryHeight", String(summaryHeight.value));
+}
+function strategySummaryResizeLimit(panel) {
+  return Math.max(48, Math.floor(panel.parentElement.offsetHeight * 0.45));
+}
+function startStrategySummaryResize(event) {
+  if (event.button !== 0) return;
+  const panel = event.currentTarget.parentElement;
+  strategySummaryDrag = {
+    y: event.clientY,
+    height: panel.offsetHeight,
+    max: strategySummaryResizeLimit(panel),
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+function moveStrategySummaryResize(event) {
+  if (!strategySummaryDrag) return;
+  const next = strategySummaryDrag.height + strategySummaryDrag.y - event.clientY;
+  strategySummaryHeight.value = Math.round(
+    Math.min(Math.max(next, 48), strategySummaryDrag.max),
+  );
+}
+function endStrategySummaryResize() {
+  if (!strategySummaryDrag) return;
+  strategySummaryDrag = null;
+  localStorage.setItem(
+    "assetwise.strategySummaryHeight",
+    String(strategySummaryHeight.value),
+  );
+}
+function resetStrategySummaryResize() {
+  strategySummaryDrag = null;
+  strategySummaryHeight.value = 0;
+  localStorage.removeItem("assetwise.strategySummaryHeight");
+}
+function keyStrategySummaryResize(event) {
+  if (event.key === "Home") {
+    event.preventDefault();
+    resetStrategySummaryResize();
+    return;
+  }
+  if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+  event.preventDefault();
+  const panel = event.currentTarget.parentElement;
+  const next = panel.offsetHeight + (event.key === "ArrowUp" ? 16 : -16);
+  strategySummaryHeight.value = Math.min(
+    Math.max(next, 48),
+    strategySummaryResizeLimit(panel),
+  );
+  localStorage.setItem(
+    "assetwise.strategySummaryHeight",
+    String(strategySummaryHeight.value),
+  );
 }
 const sidebarWidth = ref(
   Number(localStorage.getItem("assetwise.sidebarWidth")) || 0,
@@ -1416,6 +1473,7 @@ onUnmounted(() => {
           :interval-name="intervalName"
           :active-name="strategyName"
           @select="strategyName = $event"
+          @describe="strategyDescription = $event"
         />
 
         <HoldingsView
@@ -1487,33 +1545,89 @@ onUnmounted(() => {
         </div>
         <div
           class="market-summary-panel"
-          :class="{ resizable: view === 'chart' }"
+          :class="{
+            resizable: view === 'chart' || view === 'strategy',
+            'strategy-summary': view === 'strategy',
+            collapsed: view === 'strategy' && strategySummaryHeight === 48,
+          }"
           :style="
             view === 'chart' && summaryHeight
               ? { height: `${summaryHeight}px` }
-              : {}
+              : view === 'strategy' && strategySummaryHeight
+                ? { height: `${strategySummaryHeight}px` }
+                : {}
           "
         >
           <div
-            v-if="view === 'chart'"
+            v-if="view === 'chart' || view === 'strategy'"
             class="details-resize summary-resize"
             role="separator"
             aria-orientation="horizontal"
-            aria-label="调整行情指标面板高度"
+            :aria-label="
+              view === 'strategy'
+                ? '调整行情摘要和策略说明面板高度'
+                : '调整行情指标面板高度'
+            "
             aria-controls="market-summary-content"
-            :aria-valuenow="summaryHeight || undefined"
+            :aria-valuenow="
+              view === 'strategy'
+                ? strategySummaryHeight || undefined
+                : summaryHeight || undefined
+            "
             :aria-valuemin="48"
             tabindex="0"
-            title="上下拖动调整高度，双击恢复默认"
-            @pointerdown="startSummaryResize"
-            @pointermove="moveSummaryResize"
-            @pointerup="endSummaryResize"
-            @pointercancel="endSummaryResize"
-            @lostpointercapture="endSummaryResize"
-            @dblclick="resetSummaryResize"
-            @keydown="keySummaryResize"
-          ></div>
-          <div id="market-summary-content" class="market-summary-content">
+            :title="
+              view === 'strategy'
+                ? '上下拖动调整高度，拖到最小高度可折叠，双击恢复默认'
+                : '上下拖动调整高度，双击恢复默认'
+            "
+            @pointerdown="
+              view === 'strategy'
+                ? startStrategySummaryResize($event)
+                : startSummaryResize($event)
+            "
+            @pointermove="
+              view === 'strategy'
+                ? moveStrategySummaryResize($event)
+                : moveSummaryResize($event)
+            "
+            @pointerup="
+              view === 'strategy'
+                ? endStrategySummaryResize()
+                : endSummaryResize()
+            "
+            @pointercancel="
+              view === 'strategy'
+                ? endStrategySummaryResize()
+                : endSummaryResize()
+            "
+            @lostpointercapture="
+              view === 'strategy'
+                ? endStrategySummaryResize()
+                : endSummaryResize()
+            "
+            @dblclick="
+              view === 'strategy'
+                ? resetStrategySummaryResize()
+                : resetSummaryResize()
+            "
+            @keydown="
+              view === 'strategy'
+                ? keyStrategySummaryResize($event)
+                : keySummaryResize($event)
+            "
+          >
+            <span
+              v-if="view === 'strategy' && strategySummaryHeight === 48"
+              class="summary-collapsed-label"
+              >行情摘要与策略说明已收起 · 向上拖动展开</span
+            >
+          </div>
+          <div
+            v-if="view !== 'strategy' || strategySummaryHeight !== 48"
+            id="market-summary-content"
+            class="market-summary-content"
+          >
             <section
               v-if="view === 'chart'"
               class="market-summary market-performance"
@@ -1549,6 +1663,37 @@ onUnmounted(() => {
                 <span>当日成交量</span
                 ><strong>{{ compact(latest?.volume) }}</strong>
               </div>
+            </section>
+            <section
+              v-if="view === 'strategy' && strategyDescription"
+              class="strategy-description"
+              aria-label="当前交易策略说明"
+              aria-live="polite"
+            >
+              <h2>交易策略 · {{ strategyDescription.name }}</h2>
+              <p>{{ strategyDescription.description }}</p>
+              <span>点击策略卡片的“在上方图表显示买卖点”可同步切换图表和说明。</span>
+              <h3>详细规则</h3>
+              <ol>
+                <li v-for="rule in strategyDescription.rules" :key="rule">
+                  {{ rule }}
+                </li>
+              </ol>
+              <h3>执行与回测口径</h3>
+              <p v-for="text in strategyDescription.execution" :key="text">
+                {{ text }}
+              </p>
+              <h3>风险与限制</h3>
+              <p>{{ strategyDescription.risk }}</p>
+              <details open>
+                <summary>名词解释</summary>
+                <dl>
+                  <div v-for="item in strategyDescription.terms" :key="item.term">
+                    <dt>{{ item.term }}</dt>
+                    <dd>{{ item.definition }}</dd>
+                  </div>
+                </dl>
+              </details>
             </section>
           </div>
         </div>

@@ -8,10 +8,10 @@ import {
   LineSeries,
   LineStyle,
   createChart,
-  createSeriesMarkers,
 } from "lightweight-charts";
 import { DEFAULT_THEME, themePalette } from "../theme";
 import { barTime } from "../format";
+import { createTradeMarkers } from "../tradeMarkers";
 
 const props = defineProps({
   bars: { type: Array, default: () => [] },
@@ -239,7 +239,6 @@ function setMarkers() {
           time,
           side,
           kind,
-          price: point.price,
           count: 1,
         });
     }
@@ -250,26 +249,15 @@ function setMarkers() {
   const markers = [...groups.values()].map((group) => {
     const buy = group.side === "buy";
     const label = {
-      stop: "停",
-      short: "空",
-      cover: "补",
-      buy: "买",
-      sell: "卖",
+      stop: "stop",
+      short: "s",
+      cover: "b",
+      buy: "b",
+      sell: "s",
     }[group.kind];
-    // 箭头尖端落在成交价；周/月线同一根内多笔时取首笔成交价
-    const exact = Number.isFinite(group.price);
     return {
       time: group.time,
-      position: !exact
-        ? buy
-          ? "belowBar"
-          : "aboveBar"
-        : group.kind === "stop"
-          ? "atPriceMiddle"
-          : buy
-            ? "atPriceBottom"
-            : "atPriceTop",
-      ...(exact ? { price: group.price } : {}),
+      position: buy ? "belowBar" : "aboveBar",
       color: palette[buy ? "chart-gold" : "chart-blue"],
       shape: group.kind === "stop" ? "square" : buy ? "arrowUp" : "arrowDown",
       text: showText
@@ -279,7 +267,7 @@ function setMarkers() {
     };
   });
   markers.sort((left, right) => left.time.localeCompare(right.time));
-  if (!strategyMarkers) strategyMarkers = createSeriesMarkers(candles, []);
+  if (!strategyMarkers) strategyMarkers = createTradeMarkers(candles);
   strategyMarkers.setMarkers(markers);
 }
 

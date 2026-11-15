@@ -126,9 +126,23 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .market-performance strong { font-size: 14px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
 .market-summary-panel { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--surface); }
 .market-summary-panel.resizable { padding-top: 8px; min-height: 48px; max-height: 45%; }
+.market-summary-panel.strategy-summary.resizable { padding-top: 8px; min-height: 48px; max-height: 45%; }
+.market-summary-panel.strategy-summary.collapsed .market-summary-content { display: none; }
 .market-summary-content { min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .market-summary-content > .market-summary:first-child { border-top: 0; }
+.strategy-description { padding: 12px 24px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.strategy-description h2 { margin: 0 0 6px; font-size: 12px; font-weight: 500; }
+.strategy-description p { margin: 0 0 6px; font-size: 11px; line-height: 1.6; }
+.strategy-description > span { color: var(--muted); font-size: 10px; }
+.strategy-description h3, .strategy-description summary { margin: 14px 0 6px; font-size: 11px; font-weight: 600; }
+.strategy-description ol { margin: 0; padding-left: 20px; font-size: 11px; line-height: 1.7; }
+.strategy-description li + li { margin-top: 6px; }
+.strategy-description summary { cursor: pointer; }
+.strategy-description dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px 20px; font-size: 11px; line-height: 1.6; }
+.strategy-description dt { font-weight: 500; }
+.strategy-description dd { margin: 3px 0 0; color: var(--muted); }
 .summary-resize:focus-visible::after { background: var(--accent); }
+.summary-collapsed-label { display: block; padding: 8px 0 2px; color: var(--muted); font-size: 10px; text-align: center; }
 .watchlist-sidebar { position: relative; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); }
 .sidebar-resize { position: absolute; top: 0; bottom: 0; left: -3px; width: 7px; cursor: ew-resize; touch-action: none; z-index: 3; }
 .sidebar-resize::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .15s; }
@@ -214,6 +228,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .market-workspace .strategy-open { padding: 4px 8px; border-radius: 4px; color: var(--accent); font-size: 10px; }
 .market-workspace .strategy-open:hover { background: var(--accent-soft); }
 .strategy-chart { position: sticky; top: 0; z-index: 4; margin: 0 -24px 14px; padding: 0 24px 12px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.strategy-chart-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; font-size: 11px; color: var(--muted); }
+.market-workspace .strategy-chart-toggle { padding: 4px 8px; border: 1px solid var(--border); border-radius: 4px; color: var(--accent); font-size: 11px; background: var(--surface); }
+.market-workspace .strategy-chart-toggle:hover { background: var(--accent-soft); }
 .strategy-chart .plot-area { height: clamp(220px, 40vh, 380px); min-height: 0; max-height: 85vh; }
 .strategy-chart.collapsed { padding-bottom: 0; }
 .strategy-chart.collapsed .plot-area { height: 0; overflow: hidden; }

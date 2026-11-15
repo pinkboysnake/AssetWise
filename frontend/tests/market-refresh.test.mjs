@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { compileScript, parse } from "@vue/compiler-sfc";
-import { computed, createSSRApp, markRaw, nextTick, reactive, ref } from "vue";
+import { computed, createSSRApp, markRaw, nextTick, reactive, ref, watch } from "vue";
 import { renderToString } from "@vue/server-renderer";
 import { barTime, number, percentText } from "../src/format.js";
 import { cleanRows, marketMetrics } from "../src/strategies.js";
+import { describeStrategy } from "../src/strategyDescriptions.js";
+import { createTradeMarkers } from "../src/tradeMarkers.js";
 
 const source = readFileSync(
   new URL("../src/components/MarketWorkspace.vue", import.meta.url),
@@ -35,7 +37,7 @@ function bar(date, close) {
   return { date, open: close, high: close, low: close, close, volume: 100 };
 }
 
-test("strategy chart markers stay on the actual day or containing week/month without shifting", () => {
+test("strategy chart markers stay on their dates and sit outside candles for readability", () => {
   const source = readFileSync(
     new URL("../src/components/CandleChart.vue", import.meta.url),
     "utf8",
@@ -60,9 +62,8 @@ test("strategy chart markers stay on the actual day or containing week/month wit
     },
     themePalette: () => ({}),
     barTime,
-    createSeriesMarkers: (_series, result) => {
+    createTradeMarkers: () => {
       markerPlugins++;
-      markers = result;
       return {
         setMarkers: (result) => {
           markers = result;
@@ -86,8 +87,9 @@ test("strategy chart markers stay on the actual day or containing week/month wit
     Array.from(markers, (marker) => marker.time),
     ["2026-11-06"],
   );
-  assert.equal(markers[0].position, "atPriceBottom");
-  assert.equal(markers[0].price, 100);
+  assert.equal(markers[0].position, "belowBar");
+  assert.equal("price" in markers[0], false);
+  assert.equal(markers[0].text, "b");
   state.props.interval = "W";
   state.props.bars = [bar("2026-11-02", 100), bar("2026-11-09", 110)];
   state.props.buyMarkers = [
@@ -110,8 +112,8 @@ test("strategy chart markers stay on the actual day or containing week/month wit
     Array.from(markers, (marker) => marker.time),
     ["2026-11-01"],
   );
-  assert.equal(markers[0].text, "买×2");
-  assert.equal(markers[0].price, 100);
+  assert.equal(markers[0].text, "b×2");
+  assert.equal(markers[0].position, "belowBar");
   state.props.interval = "D";
   state.props.bars = [bar("2026-11-06", 100), bar("2026-11-09", 110)];
   state.props.buyMarkers = [];
@@ -122,26 +124,120 @@ test("strategy chart markers stay on the actual day or containing week/month wit
   state.setMarkers();
   assert.deepEqual(
     Array.from(markers, (marker) => marker.text),
-    ["停", "卖"],
+    ["stop", "s"],
   );
   assert.deepEqual(
     Array.from(markers, (marker) => marker.shape),
     ["square", "arrowDown"],
   );
   assert.deepEqual(
-    Array.from(markers, (marker) => [marker.position, marker.price]),
+    Array.from(markers, (marker) => marker.position),
+    ["aboveBar", "aboveBar"],
+  );
+  state.props.sellMarkers = [{ date: "2026-11-06", action: "short", price: 100 }];
+  state.props.buyMarkers = [{ date: "2026-11-09", action: "cover", price: 110 }];
+  state.setMarkers();
+  assert.deepEqual(Array.from(markers, (marker) => marker.text), ["s", "b"]);
+  assert.deepEqual(
+    Array.from(markers, (marker) => marker.position),
+    ["aboveBar", "belowBar"],
+  );
+  state.props.buyMarkers = [{ date: "2026-11-06", price: 100 }];
+  state.props.sellMarkers = [{ date: "2026-11-06", price: 100 }];
+  state.setMarkers();
+  assert.deepEqual(
+    Array.from(markers, (marker) => [marker.time, marker.text, marker.position]),
     [
-      ["atPriceMiddle", 100],
-      ["atPriceTop", 110],
+      ["2026-11-06", "b", "belowBar"],
+      ["2026-11-06", "s", "aboveBar"],
     ],
   );
   state.props.sellMarkers = [];
+  state.props.buyMarkers = [];
   state.setMarkers();
   assert.equal(markers.length, 0);
   assert.equal(markerPlugins, 1);
 });
 
-test("strategy markers stay on the strategy page and follow range or interval changes", () => {
+test("trade marker renderer bolds only b/s and tracks chart coordinates without changing axis fonts", () => {
+  let primitive;
+  let updates = 0;
+  let xShift = 0;
+  let yShift = 0;
+  const dates = ["2026-11-06", "2026-11-09"];
+  const options = { layout: { fontFamily: "monospace", fontSize: 11 } };
+  const originalOptions = structuredClone(options);
+  const range = { from: 0, to: 1 };
+  const scale = {
+    options: () => ({ barSpacing: 12 }),
+    timeToIndex: (time) => dates.includes(time) ? dates.indexOf(time) : null,
+    timeToCoordinate: (time) => dates.indexOf(time) * 20 + 10 + xShift,
+    getVisibleLogicalRange: () => range,
+  };
+  const chart = { options: () => options, timeScale: () => scale };
+  const series = {
+    attachPrimitive(value) {
+      primitive = value;
+      primitive.attached({ chart, requestUpdate: () => updates++ });
+    },
+    dataByIndex: () => ({ high: 120, low: 80 }),
+    priceToCoordinate: (price) => 200 - price + yShift,
+  };
+  const plugin = createTradeMarkers(series);
+  const text = [];
+  const context = {
+    save() {}, restore() {}, translate() {}, scale() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, fillRect() {},
+    fillText(value, x, y) {
+      text.push({ value, font: this.font, baseline: this.textBaseline, x, y, color: this.fillStyle });
+    },
+  };
+  const draw = () => {
+    text.length = 0;
+    primitive.paneViews()[0].renderer().draw({
+      useMediaCoordinateSpace: (callback) => callback({ context }),
+    });
+  };
+  plugin.setMarkers([
+    { time: dates[0], position: "belowBar", text: "b×2", color: "gold", shape: "arrowUp", size: 1 },
+    { time: dates[0], position: "aboveBar", text: "s", color: "blue", shape: "arrowDown", size: 1 },
+    { time: dates[0], position: "aboveBar", text: "stop", color: "blue", shape: "square", size: 1 },
+    { time: "missing", position: "belowBar", text: "b", size: 1 },
+  ]);
+  draw();
+  assert.deepEqual(text.map(({ value, font }) => [value, font]), [
+    ["b×2", "700 11px monospace"],
+    ["s", "700 11px monospace"],
+    ["stop", "400 11px monospace"],
+  ]);
+  assert.equal(text[0].baseline, "top");
+  assert.equal(text[1].baseline, "bottom");
+  assert.ok(text[0].y > 120);
+  assert.ok(text[1].y < 80);
+  assert.ok(text[2].y < text[1].y);
+  assert.deepEqual(text.map(({ color }) => color), ["gold", "blue", "blue"]);
+  assert.deepEqual(options, originalOptions);
+  const autoscale = primitive.autoscaleInfo(0, 1);
+  assert.equal(autoscale.priceRange, null);
+  assert.ok(autoscale.margins.above > autoscale.margins.below);
+  const original = structuredClone(text);
+  xShift = 50;
+  yShift = 25;
+  draw();
+  assert.deepEqual(text.map(({ x, y }) => [x, y]), original.map(({ x, y }) => [x + 50, y + 25]));
+  range.from = 1;
+  draw();
+  assert.equal(text.length, 0);
+  assert.equal(primitive.autoscaleInfo(1, 1), null);
+  plugin.setMarkers([]);
+  assert.equal(updates, 3);
+  assert.equal(primitive.autoscaleInfo(0, 1), null);
+  primitive.detached();
+  draw();
+  assert.equal(text.length, 0);
+});
+
+test("strategy markers stay on the strategy page and follow range or interval changes", async () => {
   const template = descriptor.template.content;
   assert.doesNotMatch(descriptor.scriptSetup.content, /view\.value = "chart"/);
   assert.doesNotMatch(template, /buy-markers|sell-markers|zone-bands/);
@@ -198,37 +294,111 @@ test("strategy markers stay on the strategy page and follow range or interval ch
       node.declarations[0].id.name === "selected",
   );
   const state = {
-    props: { activeName: "" },
-    strategies: { value: [] },
-    ranked: { value: [] },
-    computed: (getter) => ({
-      get value() {
-        return getter();
-      },
-    }),
+    props: reactive({ activeName: "", loading: false, error: "" }),
+    strategies: ref([]),
+    ranked: ref([]),
+    unsupported: ref(false),
+    computed,
+    watch,
+    describeStrategy,
+    emit: (event, value) => {
+      assert.equal(event, "describe");
+      state.description = value;
+    },
   };
   vm.createContext(state);
+  const descriptionWatch = viewScript.scriptSetupAst.find(
+    (node) => node.type === "ExpressionStatement" &&
+      node.expression.callee?.name === "watch" &&
+      node.expression.arguments[0]?.name === "activeDescription",
+  );
+  assert.ok(descriptionWatch);
   vm.runInContext(
-    `${strategyView.scriptSetup.content.slice(declaration.start, declaration.end)}; this.selected = selected;`,
+    `${strategyView.scriptSetup.content.slice(declaration.start, descriptionWatch.end)}; this.selected = selected;`,
     state,
   );
+  assert.equal(state.description, null);
   const preset = { name: "preset", latest: { type: "info" }, buys: [] };
   const oneYear = {
     name: "MA",
+    tag: "Moving average strategy",
     latest: { type: "buy" },
     buys: [{ date: "2026-01-02" }],
   };
-  const top = { name: "top", latest: { type: "buy" }, buys: [] };
+  const top = { name: "top", tag: "Top strategy", latest: { type: "buy" }, buys: [] };
   state.strategies.value = [preset, top, oneYear];
   state.ranked.value = [preset, top, oneYear];
   assert.equal(state.selected.value.name, "top");
+  await nextTick();
+  assert.equal(state.description.name, "top");
+  assert.equal(state.description.description, "Top strategy");
   state.props.activeName = "MA";
   assert.equal(state.selected.value.buys[0].date, "2026-01-02");
-  const threeYears = { ...oneYear, buys: [{ date: "2024-01-02" }] };
+  await nextTick();
+  assert.equal(state.description.name, "MA");
+  assert.equal(state.description.description, oneYear.tag);
+  const threeYears = { ...oneYear, tag: "Updated strategy", buys: [{ date: "2024-01-02" }] };
   state.strategies.value = [preset, top, threeYears];
   assert.equal(state.selected.value.buys[0].date, "2024-01-02");
+  await nextTick();
+  assert.equal(state.description.description, threeYears.tag);
   state.props.activeName = "preset";
   assert.equal(state.selected.value.name, "top");
+  await nextTick();
+  assert.equal(state.description.name, "top");
+  for (const key of ["loading", "error"]) {
+    state.props[key] = key === "loading" ? true : "Request failed";
+    await nextTick();
+    assert.equal(state.description, null);
+    state.props[key] = key === "loading" ? false : "";
+    await nextTick();
+    assert.equal(state.description.name, "top");
+  }
+  state.unsupported.value = true;
+  await nextTick();
+  assert.equal(state.description, null);
+  state.unsupported.value = false;
+  state.strategies.value = [];
+  state.ranked.value = [];
+  await nextTick();
+  assert.equal(state.description, null);
+});
+
+test("current strategy description renders below the market summary only on the strategy page", async () => {
+  const template = descriptor.template.content;
+  assert.match(template, /@describe="strategyDescription = \$event"/);
+  const section = template.match(
+    /<section\s+v-if="view === 'strategy' && strategyDescription"[\s\S]*?<\/section>/,
+  )?.[0];
+  assert.ok(section);
+  assert.ok(template.indexOf(section) > template.indexOf("当日成交量"));
+  const state = {
+    view: "strategy",
+    strategyDescription: describeStrategy({
+      name: "我的策略·20均线定投", tag: "Buy below MA20", group: "定投类",
+    }),
+  };
+  const render = () => renderToString(createSSRApp({
+    template: section,
+    setup: () => state,
+  }));
+  const initial = await render();
+  assert.match(initial, /交易策略 · 我的策略·20均线定投[\s\S]*Buy below MA20/);
+  assert.match(initial, /详细规则[\s\S]*执行与回测口径[\s\S]*风险与限制[\s\S]*名词解释/);
+  assert.match(initial, /简单移动平均线/);
+  state.strategyDescription = describeStrategy({
+    name: "RSI超买超卖", tag: "RSI strategy", group: "均值回归类",
+  });
+  const updated = await render();
+  assert.match(updated, /交易策略 · RSI超买超卖[\s\S]*RSI strategy/);
+  assert.match(updated, /相对强弱指标/);
+  assert.doesNotMatch(updated, /MA20/);
+  assert.doesNotMatch(updated, /简单移动平均线/);
+  state.view = "chart";
+  assert.doesNotMatch(await render(), /strategy-description/);
+  state.view = "strategy";
+  state.strategyDescription = null;
+  assert.doesNotMatch(await render(), /strategy-description/);
 });
 
 function navigationState(saved = null, blocked = false) {
@@ -486,12 +656,91 @@ test("market summary resizes vertically within bounds, persists height and reset
   );
   assert.match(
     descriptor.template.content,
-    /@pointercancel="endSummaryResize"/,
+    /@pointercancel=[\s\S]*view === 'strategy'[\s\S]*endSummaryResize\(\)/,
   );
-  assert.match(descriptor.template.content, /@dblclick="resetSummaryResize"/);
+  assert.match(
+    descriptor.template.content,
+    /@dblclick=[\s\S]*view === 'strategy'[\s\S]*resetSummaryResize\(\)/,
+  );
 });
 
-test("strategy chart resizes vertically by dragging its bottom edge and persists height", () => {
+test("strategy market summary and description panel resizes, collapses and persists independently", () => {
+  const names = new Set([
+    "strategySummaryResizeLimit",
+    "startStrategySummaryResize",
+    "moveStrategySummaryResize",
+    "endStrategySummaryResize",
+    "resetStrategySummaryResize",
+    "keyStrategySummaryResize",
+  ]);
+  const functions = script.scriptSetupAst
+    .filter(
+      (node) => node.type === "FunctionDeclaration" && names.has(node.id.name),
+    )
+    .map((node) => descriptor.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  const stored = new Map();
+  const panel = {
+    offsetHeight: 260,
+    parentElement: { offsetHeight: 800 },
+  };
+  const state = {
+    strategySummaryHeight: { value: 0 },
+    strategySummaryDrag: null,
+    localStorage: {
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: (key) => stored.delete(key),
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(functions, state);
+  let captured;
+  const event = {
+    button: 0,
+    clientY: 400,
+    pointerId: 9,
+    currentTarget: {
+      parentElement: panel,
+      setPointerCapture: (value) => (captured = value),
+    },
+  };
+  state.startStrategySummaryResize(event);
+  assert.equal(captured, 9);
+  state.moveStrategySummaryResize({ clientY: 350 });
+  assert.equal(state.strategySummaryHeight.value, 310);
+  state.moveStrategySummaryResize({ clientY: 0 });
+  assert.equal(state.strategySummaryHeight.value, 360);
+  state.moveStrategySummaryResize({ clientY: 1000 });
+  assert.equal(state.strategySummaryHeight.value, 48);
+  state.endStrategySummaryResize();
+  assert.equal(stored.get("assetwise.strategySummaryHeight"), "48");
+  state.resetStrategySummaryResize();
+  assert.equal(state.strategySummaryHeight.value, 0);
+  assert.equal(stored.has("assetwise.strategySummaryHeight"), false);
+  let prevented = false;
+  state.keyStrategySummaryResize({
+    ...event,
+    key: "ArrowUp",
+    preventDefault: () => (prevented = true),
+  });
+  assert.equal(prevented, true);
+  assert.equal(state.strategySummaryHeight.value, 276);
+  state.keyStrategySummaryResize({
+    ...event,
+    key: "Home",
+    preventDefault() {},
+  });
+  assert.equal(state.strategySummaryHeight.value, 0);
+  const template = descriptor.template.content;
+  assert.match(template, /resizable: view === 'chart' \|\| view === 'strategy'/);
+  assert.match(template, /view === 'strategy' && strategySummaryHeight === 48/);
+  assert.match(template, /@pointerdown=[\s\S]*?startStrategySummaryResize\(\$event\)/);
+  assert.match(template, /@pointermove=[\s\S]*?moveStrategySummaryResize\(\$event\)/);
+  assert.match(template, /@dblclick=[\s\S]*?resetStrategySummaryResize\(\)/);
+  assert.match(template, /行情摘要与策略说明已收起 · 向上拖动展开/);
+});
+
+test("strategy chart toggles, resizes and persists collapsed or expanded state", () => {
   const { descriptor: strategyView } = parse(
     readFileSync(
       new URL("../src/components/StrategyView.vue", import.meta.url),
@@ -505,7 +754,7 @@ test("strategy chart resizes vertically by dragging its bottom edge and persists
     .filter(
       (node) =>
         node.type === "FunctionDeclaration" &&
-        /Chart(Resize|Height)|chartHeightLimit/.test(node.id.name),
+        /Chart(Resize|Height)|chartHeightLimit|toggleChart/.test(node.id.name),
     )
     .map((node) => strategyView.scriptSetup.content.slice(node.start, node.end))
     .join("\n");
@@ -575,7 +824,23 @@ test("strategy chart resizes vertically by dragging its bottom edge and persists
   state.startChartResize({ ...event, button: 2 });
   state.moveChartResize({ clientY: 450 });
   assert.equal(state.chartHeight.value, 0);
+  state.toggleChart();
+  assert.equal(state.chartCollapsed.value, true);
+  assert.equal(stored.get("assetwise.strategyChartHeight"), "0");
+  state.toggleChart();
+  assert.equal(state.chartCollapsed.value, false);
+  assert.equal(stored.has("assetwise.strategyChartHeight"), false);
+  state.setChartHeight(280);
+  state.toggleChart();
+  assert.equal(stored.get("assetwise.strategyChartHeight"), "0");
+  state.toggleChart();
+  assert.equal(state.chartCollapsed.value, false);
+  assert.equal(state.chartHeight.value, 280);
+  assert.equal(stored.get("assetwise.strategyChartHeight"), "280");
   const template = strategyView.template.content;
+  assert.match(template, /:aria-expanded="!chartCollapsed"/);
+  assert.match(template, /aria-controls="strategy-trade-plot"[\s\S]*?@click="toggleChart"/);
+  assert.ok(template.indexOf('class="strategy-chart-toggle"') < template.indexOf('ref="plotArea"'));
   assert.match(
     template,
     /class="strategy-chart-resize"[\s\S]*?@pointerdown="startChartResize"/,

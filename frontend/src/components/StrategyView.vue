@@ -10,6 +10,7 @@ import {
 import { loadReferenceRows, referenceRows } from "../referenceStore";
 import { barTime, compact, number, price } from "../format";
 import CandleChart from "./CandleChart.vue";
+import { describeStrategy } from "../strategyDescriptions";
 
 const props = defineProps({
   symbol: { type: String, required: true },
@@ -29,7 +30,7 @@ const props = defineProps({
   intervalName: { type: String, default: "" },
   activeName: { type: String, default: "" },
 });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "describe"]);
 
 const WINDOW_DAYS = {
   "1mo": 31,
@@ -119,6 +120,14 @@ const selected = computed(() => {
     null
   );
 });
+const activeDescription = computed(() =>
+  props.loading || props.error || unsupported.value || !selected.value
+    ? null
+    : describeStrategy(selected.value),
+);
+watch(activeDescription, (value) => emit("describe", value), {
+  immediate: true,
+});
 
 const ACTION_TEXT = {
   buy: "买入",
@@ -178,10 +187,19 @@ function setChartHeight(value, max = chartHeightLimit()) {
   );
 }
 function saveChartHeight() {
+  if (!chartCollapsed.value && !chartHeight.value) {
+    localStorage.removeItem(CHART_HEIGHT_KEY);
+    return;
+  }
   localStorage.setItem(
     CHART_HEIGHT_KEY,
     chartCollapsed.value ? "0" : String(chartHeight.value),
   );
+}
+function toggleChart() {
+  chartDrag = null;
+  chartCollapsed.value = !chartCollapsed.value;
+  saveChartHeight();
 }
 function startChartResize(event) {
   if (event.button !== 0 || !plotArea.value) return;
@@ -333,9 +351,23 @@ async function save() {
         :class="{ collapsed: chartCollapsed }"
         :aria-label="`${selected.name} 买卖点图表`"
       >
+        <div class="strategy-chart-toolbar">
+          <span>买卖点图表</span>
+          <button
+            type="button"
+            class="strategy-chart-toggle"
+            :aria-expanded="!chartCollapsed"
+            aria-controls="strategy-trade-plot"
+            @click="toggleChart"
+          >
+            {{ chartCollapsed ? "展开图表" : "收起图表" }}
+          </button>
+        </div>
         <div
+          id="strategy-trade-plot"
           ref="plotArea"
           class="plot-area"
+          :aria-hidden="chartCollapsed"
           :style="
             !chartCollapsed && chartHeight
               ? { height: `${chartHeight}px` }
@@ -382,7 +414,7 @@ async function save() {
               >
             </template>
             <template v-else
-              >箭头尖端指向成交收盘价 · 悬停 K 线查看成交明细</template
+              >b 在 K 线下方 · s 在 K 线上方 · 悬停查看实际成交价</template
             >
           </div>
           <div v-if="showVolume && bars.length" class="volume-legend">

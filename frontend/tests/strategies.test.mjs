@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { describeStrategy } from "../src/strategyDescriptions.js";
 import {
   FEE_RATE,
   backtestable,
@@ -239,6 +240,35 @@ test("every strategy marker matches its symbol's daily close and selected backte
     }
   }
   assert.deepEqual(mismatches, []);
+});
+
+test("all chartable strategies have specific rules and a relevant, complete glossary", () => {
+  const series = makeSeries(1500, wave(0));
+  const strategies = buildStrategies({
+    series,
+    windowStart: series[800].date,
+    symbol: "BTC-USD",
+    label: "BTC",
+    reference: { ...reference(1500), "ETH-USD": makeSeries(1500, wave(1)) },
+  }).filter((item) => item.latest.type !== "info");
+  for (const item of strategies) {
+    const guide = describeStrategy(item);
+    assert.doesNotMatch(guide.rules.join(" "), /尚未提供/, item.name);
+    assert.ok(guide.rules.length >= 2, item.name);
+    assert.ok(guide.risk && guide.execution.length, item.name);
+    assert.ok(guide.terms.every(({ term, definition }) => term && definition), item.name);
+    assert.equal(new Set(guide.terms.map(({ term }) => term)).size, guide.terms.length);
+  }
+  const guide = (name) => describeStrategy(strategies.find((item) => item.name === name));
+  const gradient = guide("我的策略·价格涨跌梯度定投(差值90)");
+  assert.match(gradient.rules.join(" "), /下跌投 190 元，上涨投 10 元/);
+  assert.match(gradient.rules.join(" "), /持平时沿用/);
+  assert.match(guide("我的策略·周线120均线定投").rules.join(" "), /每周最多一笔/);
+  assert.match(guide("我的策略·周线分层梯度定投").rules.join(" "), /日收盘价.*逐日投入/);
+  assert.match(guide("网格交易·5%").rules.join(" "), /每格份数固定/);
+  assert.match(guide("BTC·156周均线倍数定投").rules.join(" "), /停止标记不是卖出/);
+  const unknown = describeStrategy({ name: "Future strategy", stats: [] });
+  assert.match(unknown.rules.join(" "), /尚未提供专属详细说明/);
 });
 
 test("weekly DCA uses the final actual session of each week including Friday holidays and crypto weekends", () => {
