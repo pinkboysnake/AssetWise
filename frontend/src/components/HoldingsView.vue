@@ -19,6 +19,7 @@ const DEFAULT_ASSETS = [
   { symbol: "GLD", name: "黄金", color: "#ffd700", unit: "份" },
   { symbol: "SOL-USD", name: "Solana", color: "#9945ff", unit: "SOL" },
   { symbol: "ETH-USD", name: "以太坊", color: "#627eea", unit: "ETH" },
+  { symbol: "HYPE32196-USD", name: "Hyperliquid", color: "#50d2c1", unit: "HYPE" },
   { symbol: "DOGE-USD", name: "狗狗币", color: "#c2a633", unit: "DOGE" },
   { symbol: "PEPE24478-USD", name: "Pepe", color: "#4ec94e", unit: "PEPE" },
   { symbol: "USDT-USD", name: "泰达币", color: "#26a17b", unit: "USDT" },

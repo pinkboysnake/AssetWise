@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   CandlestickSeries,
   ColorType,
@@ -10,8 +10,9 @@ import {
   createChart,
 } from "lightweight-charts";
 import { DEFAULT_THEME, themePalette } from "../theme";
-import { barTime } from "../format";
+import { barTime, number } from "../format";
 import { createTradeMarkers } from "../tradeMarkers";
+import { rsi, rsiForBars } from "../strategies";
 
 const props = defineProps({
   bars: { type: Array, default: () => [] },
@@ -22,6 +23,8 @@ const props = defineProps({
   showCrosshair: { type: Boolean, default: true },
   theme: { type: String, default: DEFAULT_THEME },
   showMacd: Boolean,
+  showRsi: Boolean,
+  rsiRows: { type: Array, default: () => [] },
   macd: { type: Object, default: null },
   buyMarkers: { type: Array, default: () => [] },
   sellMarkers: { type: Array, default: () => [] },
@@ -37,6 +40,9 @@ let volume;
 let macdHist;
 let macdDif;
 let macdDea;
+let rsiLine;
+let rsiUpper;
+let rsiLower;
 let zoneBottom;
 let zoneTop;
 let measureLine;
@@ -44,11 +50,24 @@ let measurePoints = [];
 let averages = [];
 let observer;
 let fitted = { first: undefined, length: 0 };
+const rsiValues = computed(() =>
+  props.showRsi && props.rsiRows.length
+    ? rsiForBars(props.bars, props.rsiRows)
+    : rsi(props.bars.map((bar) => bar.close)),
+);
+const rsiHoverDate = ref(null);
+const activeRsi = computed(() => {
+  const index = rsiHoverDate.value === null
+    ? props.bars.length - 1
+    : props.bars.findIndex((bar) => bar.date === rsiHoverDate.value);
+  return rsiValues.value[index] ?? null;
+});
 
 function paneBottom() {
   const vol = props.showVolume;
   const macd = props.showMacd;
-  return vol && macd ? 0.35 : vol ? 0.2 : macd ? 0.18 : 0.06;
+  const bottom = vol && macd ? 0.35 : vol ? 0.2 : macd ? 0.18 : 0.06;
+  return bottom + (props.showRsi ? 0.30 : 0);
 }
 
 function colors() {
@@ -109,23 +128,37 @@ function candleOptions() {
 
 function applyScaleMargins() {
   if (!chart) return;
+  const rsiHeight = props.showRsi ? 0.30 : 0;
   chart.priceScale("right").applyOptions({
     scaleMargins: { top: 0.1, bottom: paneBottom() },
   });
   chart.priceScale("volume").applyOptions({
     visible: props.showVolume,
     scaleMargins: {
-      top: props.showMacd ? 0.68 : 0.86,
-      bottom: props.showMacd ? 0.12 : 0,
+      top: (props.showMacd ? 0.68 : 0.86) - rsiHeight,
+      bottom: (props.showMacd ? 0.12 : 0) + rsiHeight,
     },
   });
   chart.priceScale("macd").applyOptions({
     visible: props.showMacd,
     scaleMargins: {
-      top: props.showVolume ? 0.88 : 0.85,
-      bottom: 0,
+      top: (props.showVolume ? 0.88 : 0.85) - rsiHeight,
+      bottom: rsiHeight,
     },
   });
+  rsiLine?.priceScale().applyOptions({
+    scaleMargins: { top: 0.72, bottom: 0.03 },
+  });
+}
+
+function updateRsi() {
+  if (!rsiLine) return;
+  rsiLine.setData(props.showRsi
+    ? props.bars.map((bar, index) => {
+        const value = rsiValues.value[index];
+        return value === null ? { time: bar.date } : { time: bar.date, value };
+      })
+    : []);
 }
 
 function update() {
@@ -208,6 +241,7 @@ function update() {
     );
   }
   updateAverages();
+  updateRsi();
   setMarkers();
   // 只在换标的/周期等数据集变化时铺满，后台刷新保留用户的缩放
   const first = props.bars[0]?.date;
@@ -233,13 +267,17 @@ function setMarkers() {
         ? point.action
         : side;
       const group = groups.get(`${time}:${kind}`);
-      if (group) group.count++;
+      if (group) {
+        group.count++;
+        group.largeBuy ||= side === "buy" && point.amount === 10000;
+      }
       else
         groups.set(`${time}:${kind}`, {
           time,
           side,
           kind,
           count: 1,
+          largeBuy: side === "buy" && point.amount === 10000,
         });
     }
   };
@@ -258,7 +296,7 @@ function setMarkers() {
     return {
       time: group.time,
       position: buy ? "belowBar" : "aboveBar",
-      color: palette[buy ? "chart-gold" : "chart-blue"],
+      color: palette[buy && !group.largeBuy ? "chart-gold" : "chart-blue"],
       shape: group.kind === "stop" ? "square" : buy ? "arrowUp" : "arrowDown",
       text: showText
         ? `${label}${group.count > 1 ? `×${group.count}` : ""}`
@@ -404,6 +442,32 @@ onMounted(() => {
     lastValueVisible: false,
     crosshairMarkerVisible: false,
   });
+  rsiLine = chart.addSeries(LineSeries, {
+    priceScaleId: "rsi",
+    color: palette["chart-violet"],
+    lineWidth: 3,
+    visible: props.showRsi,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    autoscaleInfoProvider: () => ({
+      priceRange: { minValue: 0, maxValue: 100 },
+    }),
+  });
+  rsiUpper = rsiLine.createPriceLine({
+    price: 70,
+    color: palette.red,
+    lineWidth: 2,
+    lineStyle: LineStyle.Dashed,
+    axisLabelVisible: false,
+  });
+  rsiLower = rsiLine.createPriceLine({
+    price: 30,
+    color: palette.green,
+    lineWidth: 2,
+    lineStyle: LineStyle.Dashed,
+    axisLabelVisible: false,
+  });
   zoneBottom = chart.addSeries(LineSeries, {
     color: palette.green,
     lineWidth: 2,
@@ -438,6 +502,7 @@ onMounted(() => {
   configureAverages();
   let lastHoverDate = null;
   chart.subscribeCrosshairMove((event) => {
+    rsiHoverDate.value = typeof event.time === "string" ? event.time : null;
     const bar = event.seriesData.get(candles);
     if (!bar) {
       if (lastHoverDate !== null) {
@@ -472,6 +537,7 @@ onMounted(() => {
 });
 
 watch(() => props.bars, update);
+watch(() => props.rsiRows, updateRsi);
 watch(() => [props.buyMarkers, props.sellMarkers], setMarkers, { deep: true });
 watch(() => props.zoneBands, update, { deep: true });
 watch(
@@ -489,6 +555,9 @@ watch(
     candles.applyOptions(candleOptions());
     macdDif.applyOptions({ color: palette["chart-gold"] });
     macdDea.applyOptions({ color: palette["chart-blue"] });
+    rsiLine.applyOptions({ color: palette["chart-violet"] });
+    rsiUpper.applyOptions({ color: palette.red });
+    rsiLower.applyOptions({ color: palette.green });
     zoneBottom.applyOptions({ color: palette.green });
     zoneTop.applyOptions({ color: palette.red });
     measureLine.applyOptions({ color: palette["chart-gold"] });
@@ -511,6 +580,14 @@ watch(
     macdDif?.applyOptions({ visible: value });
     macdDea?.applyOptions({ visible: value });
     chart?.applyOptions(colors());
+    applyScaleMargins();
+  },
+);
+watch(
+  () => props.showRsi,
+  (visible) => {
+    rsiLine?.applyOptions({ visible });
+    updateRsi();
     applyScaleMargins();
   },
 );
@@ -557,14 +634,36 @@ defineExpose({
   <div
     ref="container"
     class="candle-canvas"
-    aria-label="价格蜡烛线和成交量图"
+    :aria-label="showRsi ? '价格蜡烛线、成交量和RSI相对强弱指数图' : '价格蜡烛线和成交量图'"
     role="img"
   ></div>
+  <div v-if="showRsi" class="rsi-legend" role="status">
+    RSI(14) <b>{{ number(activeRsi) }}</b>
+    <span>超买 70 / 超卖 30</span>
+    <span v-if="activeRsi === null">至少需要 15 根 K 线</span>
+  </div>
 </template>
 
 <style scoped>
 .candle-canvas {
   position: absolute;
   inset: 0;
+}
+.rsi-legend {
+  position: absolute;
+  bottom: 28px;
+  left: 12px;
+  z-index: 2;
+  color: var(--chart-violet);
+  font-size: 12px;
+  pointer-events: none;
+}
+.rsi-legend b {
+  font-size: 16px;
+  font-weight: 700;
+}
+.rsi-legend span {
+  margin-left: 8px;
+  color: var(--muted);
 }
 </style>

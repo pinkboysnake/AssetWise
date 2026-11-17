@@ -24,6 +24,7 @@ const props = defineProps({
   showAverage: Boolean,
   showVolume: Boolean,
   showMacd: Boolean,
+  showRsi: Boolean,
   macd: { type: Object, default: null },
   loading: { type: Boolean, default: false },
   error: { type: String, default: "" },
@@ -383,6 +384,8 @@ async function save() {
             :show-volume="showVolume"
             :show-macd="showMacd"
             :macd="macd"
+            :show-rsi="showRsi"
+            :rsi-rows="series"
             :buy-markers="selected.buys"
             :sell-markers="selected.sells || []"
             :zone-bands="selected.bands || []"
@@ -417,10 +420,18 @@ async function save() {
               >b 在 K 线下方 · s 在 K 线上方 · 悬停查看实际成交价</template
             >
           </div>
-          <div v-if="showVolume && bars.length" class="volume-legend">
+          <div
+            v-if="showVolume && bars.length"
+            class="volume-legend"
+            :style="showRsi ? { bottom: '48%' } : undefined"
+          >
             成交量 <b>{{ compact(bars[indicatorIndex]?.volume) }}</b>
           </div>
-          <div v-if="showMacd && macdValue" class="macd-legend">
+          <div
+            v-if="showMacd && macdValue"
+            class="macd-legend"
+            :style="showRsi ? { bottom: '32%' } : undefined"
+          >
             MACD
             <b>DIF {{ number(macdValue.dif, 3) }}</b>
             <b>DEA {{ number(macdValue.dea, 3) }}</b>

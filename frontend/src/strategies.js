@@ -267,7 +267,7 @@ function rollingExtreme(values, n, pick) {
 }
 
 // Wilder 平滑
-function rsi(closes, n = 14) {
+export function rsi(closes, n = 14) {
   const out = new Array(closes.length).fill(null);
   let gain = 0;
   let loss = 0;
@@ -284,6 +284,23 @@ function rsi(closes, n = 14) {
       loss = (loss * (n - 1) + down) / n;
     }
     out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  }
+  return out;
+}
+
+// 策略信号基于完整日线历史的 RSI；周/月线或短区间图表需沿用同一口径，否则 RSI 与买卖标记对不上
+export function rsiForBars(bars, dailyRows, n = 14) {
+  const daily = rsi(dailyRows.map((row) => row.close), n);
+  const out = new Array(bars.length).fill(null);
+  let j = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const next = i + 1 < bars.length ? bars[i + 1].date : null;
+    let found = -1;
+    while (j < dailyRows.length && (next === null || dailyRows[j].date < next)) {
+      if (dailyRows[j].date >= bars[i].date) found = j;
+      j++;
+    }
+    out[i] = found >= 0 ? daily[found] : null;
   }
   return out;
 }
@@ -513,12 +530,24 @@ function rsiCard(ctx) {
     if (values[i] === null) return false;
     return holding ? values[i] <= 70 : values[i] < 30;
   });
-  return timingCard(ctx, {
+  const card = timingCard(ctx, {
     name: "RSI超买超卖",
     tag: "RSI(14)<30 买入，>70 卖出 · 资金1万元",
     group: "均值回归类",
     result,
   });
+  // 图上标出区间内每个满足阈值的交易日；回测收益仍只按实际成交计算
+  const signalDays = (test) =>
+    ctx.series
+      .slice(ctx.start)
+      .filter((_, offset) => {
+        const value = values[ctx.start + offset];
+        return value !== null && test(value);
+      })
+      .map(({ date, close }) => ({ date, price: close }));
+  card.buys = signalDays((value) => value < 30);
+  card.sells = signalDays((value) => value > 70);
+  return card;
 }
 
 function bollingerCard(ctx) {
@@ -1971,6 +2000,57 @@ function gradientDcaCard(ctx) {
   };
 }
 
+function rsiDcaCard(ctx) {
+  const { start, dates, closes } = ctx;
+  const values = rsi(closes);
+  const buys = [];
+  const flows = [];
+  let invested = 0;
+  let shares = 0;
+  let oversoldDays = 0;
+  for (let i = start; i < closes.length; i++) {
+    const oversold = values[i] !== null && values[i] < 30;
+    const amount = oversold ? 10000 : DCA_AMOUNT;
+    if (oversold) oversoldDays++;
+    invested += amount;
+    shares += (amount * (1 - FEE_RATE)) / closes[i];
+    buys.push({ date: dates[i], price: closes[i], amount });
+    flows.push({ date: dates[i], amount: -amount });
+  }
+  const lastClose = closes.at(-1);
+  const value = shares * lastClose;
+  const ret = value / invested - 1;
+  const profit = value - invested;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
+  return {
+    name: "我的策略·RSI超卖加码定投",
+    tag: "日线RSI(14)<30 每日投1万元，否则每日投100元 · 只买不卖",
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit,
+    buys,
+    latest: {
+      type: "buy",
+      text: `最近投入 ${buys.at(-1).amount.toLocaleString("en-US")} 元 · 超卖加码 ${oversoldDays} 天 · 共投入 ${invested.toLocaleString("en-US")} 元`,
+    },
+    stats: dcaStats(ret, annualized, profit, ctx.buyHold, buys.length, invested),
+    rows: buys
+      .slice(-6)
+      .reverse()
+      .map((row) => ({
+        left: row.date,
+        center: `${row.amount > DCA_AMOUNT ? "超卖加码" : "普通定投"} ${row.amount.toLocaleString("en-US")} 元`,
+        centerClass: "positive",
+        right: pct(lastClose / row.price - 1),
+        rightClass: tone(lastClose / row.price - 1),
+      })),
+  };
+}
+
 function regularDcaCard(ctx) {
   const { series, start, dates, closes } = ctx;
   const window = series.slice(start);
@@ -2244,6 +2324,7 @@ export function buildStrategies({
       60,
     ),
     gradientDcaCard(ctx),
+    rsiDcaCard(ctx),
     regularDcaCard(ctx),
     btcCard(ctx),
     crossCard(

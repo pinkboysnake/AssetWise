@@ -8,10 +8,61 @@ import {
   marketMetrics,
   pairBenchmark,
   referenceSymbols,
+  rsi,
+  rsiForBars,
   xirr,
 } from "../src/strategies.js";
 
 const DAY = 86400000;
+
+test("RSI uses a 14-change seed followed by Wilder smoothing without future prices", () => {
+  const closes = [
+    44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42,
+    45.84, 46.08, 45.89, 46.03, 45.61, 46.28, 46.28, 46.00,
+  ];
+  const values = rsi(closes);
+  assert.deepEqual(values.slice(0, 14), Array(14).fill(null));
+  assert.ok(Math.abs(values[14] - 70.464135) < 0.000001);
+  assert.ok(Math.abs(values[15] - 66.249619) < 0.000001);
+  assert.deepEqual(rsi(closes.slice(0, 15)), values.slice(0, 15));
+  assert.deepEqual(rsi([]), []);
+  assert.equal(rsi(Array.from({ length: 15 }, (_, i) => i + 1))[14], 100);
+  assert.equal(rsi(Array.from({ length: 15 }, (_, i) => 15 - i))[14], 0);
+  assert.equal(rsi(Array(15).fill(100))[14], 100);
+});
+
+test("chart RSI follows the full daily history used by strategy signals", () => {
+  const rows = Array.from({ length: 60 }, (_, i) => ({
+    date: new Date(Date.UTC(2022, 0, 3 + i)).toISOString().slice(0, 10),
+    close: 100 + Math.sin(i / 3) * 10 + i * 0.2,
+  }));
+  const daily = rsi(rows.map((row) => row.close));
+  assert.deepEqual(rsiForBars(rows.slice(30), rows), daily.slice(30));
+  const weekly = [rows[7], rows[14], rows[21]].map((row) => ({ date: row.date }));
+  assert.deepEqual(rsiForBars(weekly, rows), [
+    daily[13],
+    daily[20],
+    daily[59],
+  ]);
+});
+
+test("RSI chart markers cover every threshold day in the window, trades stay position-based", () => {
+  const series = makeSeries(300, (i) => 100 + Math.sin(i / 7) * 25 + i * 0.1);
+  const values = rsi(series.map((row) => row.close));
+  const start = 100;
+  const item = buildStrategies({
+    series,
+    windowStart: series[start].date,
+    symbol: "TEST",
+    label: "测试",
+    reference: {},
+  }).find((card) => card.name === "RSI超买超卖");
+  const expected = (test) =>
+    series.slice(start).filter((_, i) => values[start + i] !== null && test(values[start + i])).map((row) => row.date);
+  assert.deepEqual(item.buys.map((p) => p.date), expected((v) => v < 30));
+  assert.deepEqual(item.sells.map((p) => p.date), expected((v) => v > 70));
+  assert.ok(item.buys.length > 1 && item.sells.length > 1);
+});
 
 function makeSeries(count, priceAt, start = "2022-01-03") {
   const rows = [];
@@ -437,7 +488,7 @@ test("builds every strategy with finite metrics and unique names", () => {
     label: "苹果",
     reference: reference(count),
   });
-  assert.equal(list.length, 32);
+  assert.equal(list.length, 33);
   assert.equal(new Set(list.map((item) => item.name)).size, list.length);
   for (const item of list) {
     const inactiveDca = item.group === "定投类" && !item.buys.length;
@@ -480,6 +531,75 @@ test("fees reduce a flat-price DCA by exactly the fee rate", () => {
   });
   const regular = list.find((item) => item.name === "普通定投·每日100元");
   assert.ok(Math.abs(regular.return + FEE_RATE) < 1e-12);
+});
+
+test("RSI DCA invests 100 at the exact threshold and resumes it after recovery", () => {
+  const series = makeSeries(90, (index) => {
+    if (index === 0) return 100;
+    if (index === 1) return 142;
+    if (index <= 14) return 44;
+    if (index === 15) return 43;
+    return 80 + index - 16;
+  });
+  const values = rsi(series.map((row) => row.close));
+  assert.equal(values[14], 30);
+  assert.ok(values[15] < 30);
+  assert.ok(values[16] > 30);
+  const item = buildStrategies({
+    series,
+    windowStart: series[0].date,
+    symbol: "TEST",
+    label: "测试",
+    reference: {},
+  }).find((item) => item.name === "我的策略·RSI超卖加码定投");
+  assert.deepEqual(
+    item.buys,
+    series.map((row, index) => ({
+      date: row.date,
+      price: row.close,
+      amount: index === 15 ? 10000 : 100,
+    })),
+  );
+  assert.deepEqual(item.sells || [], []);
+});
+
+test("RSI DCA adds 10000 every oversold day and accounts for fees and dated contributions", () => {
+  const series = makeSeries(120, (index) => 200 - index);
+  for (const start of [0, 20]) {
+    const item = buildStrategies({
+      series,
+      windowStart: series[start].date,
+      symbol: "TEST",
+      label: "测试",
+      reference: {},
+    }).find((item) => item.name === "我的策略·RSI超卖加码定投");
+    const expected = series.slice(start).map((row, offset) => ({
+      date: row.date,
+      price: row.close,
+      amount: start + offset < 14 ? 100 : 10000,
+    }));
+    assert.deepEqual(item.buys, expected);
+    const invested = expected.reduce((sum, row) => sum + row.amount, 0);
+    const value = expected.reduce(
+      (sum, row) => sum + (row.amount * (1 - FEE_RATE)) / row.price,
+      0,
+    ) * series.at(-1).close;
+    assert.ok(Math.abs(item.profit - (value - invested)) < 1e-8);
+    assert.ok(Math.abs(item.return - (value / invested - 1)) < 1e-12);
+    const annualized = xirr([
+      ...expected.map((row) => ({ date: row.date, amount: -row.amount })),
+      { date: series.at(-1).date, amount: value },
+    ]);
+    assert.ok(Number.isFinite(item.annualized));
+    assert.ok(Math.abs(item.annualized - annualized) < 1e-12);
+    assert.equal(
+      item.stats.find((stat) => stat.label === "投入金额").value,
+      `${invested.toLocaleString("en-US")} 元`,
+    );
+    assert.equal(item.rows[0].left, series.at(-1).date);
+    assert.match(item.rows[0].center, /超卖加码 10,000 元/);
+    assert.deepEqual(item.sells || [], []);
+  }
 });
 
 test("idle cash earns the T-bill rate", () => {

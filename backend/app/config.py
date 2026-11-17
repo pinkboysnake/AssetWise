@@ -48,7 +48,7 @@ class Settings(BaseSettings):
         "ADP", "ADBE", "INTC", "INTU", "SNPS",
         "AMGN", "PEP", "TEAM", "TXN", "CHTR",
         "REGN", "ABNB", "MELI", "CDNS", "ISRG",
-        "BTC-USD", "ETH-USD", "SOL-USD", "DOGE-USD", "PEPE24478-USD",
+        "BTC-USD", "ETH-USD", "SOL-USD", "HYPE32196-USD", "DOGE-USD", "PEPE24478-USD",
         "RWUSD-USD", "^IRX", "^FVX", "^TNX", "^TYX",
         "^FTSE", "^N225", "^KS11",
     ]

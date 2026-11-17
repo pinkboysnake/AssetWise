@@ -30,6 +30,7 @@ export const SYMBOL_NAMES = {
   "BTC-USD": "比特币",
   "ETH-USD": "以太坊",
   "SOL-USD": "Solana",
+  "HYPE32196-USD": "Hyperliquid (HYPE)",
   "DOGE-USD": "狗狗币",
   "PEPE24478-USD": "Pepe",
   "USDT-USD": "泰达币",

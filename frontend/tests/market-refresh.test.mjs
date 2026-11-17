@@ -6,7 +6,7 @@ import { compileScript, parse } from "@vue/compiler-sfc";
 import { computed, createSSRApp, markRaw, nextTick, reactive, ref, watch } from "vue";
 import { renderToString } from "@vue/server-renderer";
 import { barTime, number, percentText } from "../src/format.js";
-import { cleanRows, marketMetrics } from "../src/strategies.js";
+import { cleanRows, marketMetrics, rsi } from "../src/strategies.js";
 import { describeStrategy } from "../src/strategyDescriptions.js";
 import { createTradeMarkers } from "../src/tradeMarkers.js";
 
@@ -37,6 +37,64 @@ function bar(date, close) {
   return { date, open: close, high: close, low: close, close, volume: 100 };
 }
 
+test("RSI chart data retains warmup gaps, clears on disable, and reserves a separate scale band", () => {
+  const { descriptor: candle } = parse(readFileSync(
+    new URL("../src/components/CandleChart.vue", import.meta.url), "utf8",
+  ));
+  const parsed = compileScript(candle, { id: "rsi-chart-test" });
+  const names = new Set(["paneBottom", "applyScaleMargins", "updateRsi"]);
+  const code = parsed.scriptSetupAst.filter(node =>
+    node.type === "FunctionDeclaration" && names.has(node.id.name),
+  ).map(node => candle.scriptSetup.content.slice(node.start, node.end)).join("\n");
+  const margins = {};
+  let points;
+  const state = {
+    props: { showVolume: true, showMacd: true, showRsi: false, bars: [] },
+    rsiValues: { value: [] },
+    chart: { priceScale: key => ({ applyOptions: options => { margins[key] = options; } }) },
+    rsiLine: {
+      setData: data => { points = data; },
+      priceScale: () => ({ applyOptions: options => { margins.rsi = options; } }),
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(code, state);
+  state.applyScaleMargins();
+  assert.equal(margins.right.scaleMargins.bottom, 0.35);
+  state.props.showRsi = true;
+  state.applyScaleMargins();
+  assert.ok(Math.abs(margins.right.scaleMargins.bottom - 0.65) < 1e-12);
+  const rsiCurveFraction = 1 - margins.rsi.scaleMargins.top - margins.rsi.scaleMargins.bottom;
+  assert.ok(rsiCurveFraction >= 0.25, "RSI curve gets at least 25% of chart height");
+  assert.ok(1 - margins.right.scaleMargins.bottom < margins.volume.scaleMargins.top);
+  assert.ok(1 - margins.volume.scaleMargins.bottom <= margins.macd.scaleMargins.top);
+  assert.ok(1 - margins.macd.scaleMargins.bottom < margins.rsi.scaleMargins.top);
+  state.props.bars = Array.from({ length: 16 }, (_, i) =>
+    bar(`2026-11-${String(i + 1).padStart(2, "0")}`, 100 + i));
+  state.rsiValues.value = rsi(state.props.bars.map(row => row.close));
+  state.updateRsi();
+  assert.equal(points.length, 16);
+  assert.ok(points.slice(0, 14).every(point => !("value" in point)));
+  assert.equal(points[14].value, 100);
+  assert.equal(points[14].time, "2026-11-15");
+  state.props.bars = [bar("2026-11-01", 50)];
+  state.rsiValues.value = [null];
+  state.updateRsi();
+  assert.equal(points.length, 1);
+  assert.equal("value" in points[0], false);
+  state.props.showRsi = false;
+  state.updateRsi();
+  state.applyScaleMargins();
+  assert.equal(points.length, 0);
+  assert.equal(margins.macd.scaleMargins.bottom, 0);
+  assert.equal(margins.right.scaleMargins.bottom, 0.35);
+  assert.match(descriptor.template.content, /v-model="showRsi"/);
+  assert.match(descriptor.template.content, /<CandleChart[\s\S]*?:show-rsi="showRsi"/);
+  assert.match(descriptor.template.content, /<StrategyView[\s\S]*?:show-rsi="showRsi"/);
+  const strategy = readFileSync(new URL("../src/components/StrategyView.vue", import.meta.url), "utf8");
+  assert.match(strategy, /<CandleChart[\s\S]*?:show-rsi="showRsi"/);
+});
+
 test("strategy chart markers stay on their dates and sit outside candles for readability", () => {
   const source = readFileSync(
     new URL("../src/components/CandleChart.vue", import.meta.url),
@@ -60,7 +118,7 @@ test("strategy chart markers stay on their dates and sit outside candles for rea
       buyMarkers: [],
       sellMarkers: [],
     },
-    themePalette: () => ({}),
+    themePalette: () => ({ "chart-blue": "blue", "chart-gold": "gold" }),
     barTime,
     createTradeMarkers: () => {
       markerPlugins++;
@@ -88,6 +146,7 @@ test("strategy chart markers stay on their dates and sit outside candles for rea
     ["2026-11-06"],
   );
   assert.equal(markers[0].position, "belowBar");
+  assert.equal(markers[0].color, "gold");
   assert.equal("price" in markers[0], false);
   assert.equal(markers[0].text, "b");
   state.props.interval = "W";
@@ -114,6 +173,14 @@ test("strategy chart markers stay on their dates and sit outside candles for rea
   );
   assert.equal(markers[0].text, "b×2");
   assert.equal(markers[0].position, "belowBar");
+  assert.equal(markers[0].color, "gold");
+  state.props.buyMarkers = [
+    { date: "2026-11-06", price: 100, amount: 100 },
+    { date: "2026-11-09", price: 110, amount: 10000 },
+  ];
+  state.setMarkers();
+  assert.equal(markers[0].text, "b×2");
+  assert.equal(markers[0].color, "blue");
   state.props.interval = "D";
   state.props.bars = [bar("2026-11-06", 100), bar("2026-11-09", 110)];
   state.props.buyMarkers = [];

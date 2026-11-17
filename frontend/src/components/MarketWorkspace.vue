@@ -164,6 +164,7 @@ const showVolume = ref(true);
 const showAverage = ref(true);
 const showCrosshair = ref(true);
 const showMacd = ref(true);
+const showRsi = ref(false);
 const indicatorMenu = ref(null);
 const indicatorOpen = ref(false);
 const sidebar = ref(true);
@@ -1161,6 +1162,11 @@ onUnmounted(() => {
               :size="15"
             />MACD(12,26,9)
           </label>
+          <label class="indicator-option">
+            <input v-model="showRsi" type="checkbox" /><Activity
+              :size="15"
+            />RSI(14) 相对强弱指数
+          </label>
         </div>
       </div>
       <div class="toolbar-spacer"></div>
@@ -1379,6 +1385,8 @@ onUnmounted(() => {
               :show-crosshair="showCrosshair"
               :show-macd="showMacd"
               :macd="macd"
+              :show-rsi="showRsi"
+              :rsi-rows="strategyRows"
               :theme="theme"
               :measure-mode="measureMode"
               @hover="hovered = $event"
@@ -1410,12 +1418,17 @@ onUnmounted(() => {
               {{ ticker(symbol)
               }}<span>{{ exchangeOf(symbol) }} · {{ intervalName }}</span>
             </div>
-            <div v-if="showVolume && bars.length" class="volume-legend">
+            <div
+              v-if="showVolume && bars.length"
+              class="volume-legend"
+              :style="showRsi ? { bottom: '48%' } : undefined"
+            >
               成交量 <b>{{ compact(activeBar?.volume) }}</b>
             </div>
             <div
               v-if="showMacd && bars.length && activeMacd"
               class="macd-legend"
+              :style="showRsi ? { bottom: '32%' } : undefined"
             >
               MACD
               <b>DIF {{ number(activeMacd.dif, 3) }}</b>
@@ -1470,6 +1483,7 @@ onUnmounted(() => {
           :show-volume="showVolume"
           :show-macd="showMacd"
           :macd="macd"
+          :show-rsi="showRsi"
           :interval-name="intervalName"
           :active-name="strategyName"
           @select="strategyName = $event"
