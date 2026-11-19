@@ -228,7 +228,7 @@ function correlationPoints(gold, asset, asOf, { xMeasure, yMeasure }) {
   return points;
 }
 
-function correlationResult(points) {
+export function correlationResult(points, constantReason = "收益率无波动") {
   const result = {
     points,
     count: points.length,
@@ -245,7 +245,7 @@ function correlationResult(points) {
     goldReturns.every((value) => value === goldReturns[0]) ||
     assetReturns.every((value) => value === assetReturns[0])
   ) {
-    return { ...result, reason: "收益率无波动" };
+    return { ...result, reason: constantReason };
   }
   const coefficient = sampleCorrelation(goldReturns, assetReturns);
   if (!Number.isFinite(coefficient)) return { ...result, reason: "无法计算" };

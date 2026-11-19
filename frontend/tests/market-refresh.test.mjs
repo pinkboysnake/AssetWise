@@ -496,6 +496,7 @@ function navigationState(saved = null, blocked = false) {
     "ScatterChart",
     "Receipt",
     "Landmark",
+    "Banknote",
   ])
     state[icon] = { render: () => null };
   const navigationNames = new Set([
@@ -539,6 +540,8 @@ test("navigation order restores valid saved tabs and recovers from malformed or 
     "correlation",
     "bill",
     "treasury",
+    "fx",
+    "fed",
   ];
   for (const saved of [null, "invalid JSON", "{}", "null"])
     assert.deepEqual(
@@ -554,6 +557,8 @@ test("navigation order restores valid saved tabs and recovers from malformed or 
     "data",
     "correlation",
     "bill",
+    "fx",
+    "fed",
   ]);
   assert.deepEqual(
     Array.from(navigationState(null, true).navigationOrder.value),
@@ -575,11 +580,11 @@ test("navigation drag supports insertion on either side without switching the se
     },
   };
   state.startNavigationDrag(event, "chart");
-  state.previewNavigationDrop(event, "treasury");
-  assert.equal(state.navigationDrop.value, "treasury");
+  state.previewNavigationDrop(event, "fed");
+  assert.equal(state.navigationDrop.value, "fed");
   assert.equal(state.navigationDropAfter.value, true);
   assert.equal(state.navigationOrder.value[0], "chart");
-  state.dropNavigation(event, "treasury");
+  state.dropNavigation(event, "fed");
   assert.equal(state.navigationOrder.value.at(-1), "chart");
   assert.equal(state.view.value, "chart");
   assert.equal(state.draggedNavigation.value, null);
@@ -618,7 +623,7 @@ test("navigation drag supports insertion on either side without switching the se
   assert.equal(state.navigationOrder.value[1], "chart");
   assert.equal(focused, true);
   const blocked = navigationState(null, true);
-  blocked.reorderNavigation("chart", "treasury", true);
+  blocked.reorderNavigation("chart", "fed", true);
   assert.equal(blocked.navigationOrder.value.at(-1), "chart");
   const template = descriptor.template.content.match(
     /<nav class="main-nav"[\s\S]*?<\/nav>/,
@@ -630,8 +635,8 @@ test("navigation drag supports insertion on either side without switching the se
       setup: () => ({ ...state, orderedNavigation: state.orderedNavigation }),
     }),
   );
-  assert.equal((html.match(/<button\b/g) || []).length, 7);
-  assert.equal((html.match(/draggable="true"/g) || []).length, 7);
+  assert.equal((html.match(/<button\b/g) || []).length, 9);
+  assert.equal((html.match(/draggable="true"/g) || []).length, 9);
   assert.match(html, /aria-current="page"/);
   assert.ok(
     html.indexOf('data-view="strategy"') < html.indexOf('data-view="chart"'),
@@ -728,6 +733,56 @@ test("market summary resizes vertically within bounds, persists height and reset
   assert.match(
     descriptor.template.content,
     /@dblclick=[\s\S]*view === 'strategy'[\s\S]*resetSummaryResize\(\)/,
+  );
+});
+
+test("watchlist sidebar drags left up to the drawing rail and collapses when dragged right", () => {
+  const names = new Set([
+    "sidebarResizeLimit",
+    "startSidebarResize",
+    "moveSidebarResize",
+    "endSidebarResize",
+  ]);
+  const functions = script.scriptSetupAst
+    .filter(
+      (node) => node.type === "FunctionDeclaration" && names.has(node.id.name),
+    )
+    .map((node) => descriptor.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  const stored = new Map();
+  const state = {
+    sidebar: { value: true },
+    sidebarWidth: { value: 0 },
+    sidebarDrag: null,
+    localStorage: { setItem: (key, value) => stored.set(key, value) },
+  };
+  vm.createContext(state);
+  vm.runInContext(functions, state);
+  const sidebarElement = {
+    offsetWidth: 300,
+    parentElement: {
+      clientWidth: 1200,
+      querySelector: () => ({ offsetWidth: 49 }),
+    },
+  };
+  const event = {
+    clientX: 900,
+    pointerId: 3,
+    currentTarget: { parentElement: sidebarElement, setPointerCapture() {} },
+  };
+  state.startSidebarResize(event);
+  state.moveSidebarResize({ clientX: 500 });
+  assert.equal(state.sidebarWidth.value, 700);
+  state.moveSidebarResize({ clientX: 0 });
+  assert.equal(state.sidebarWidth.value, 1151);
+  state.endSidebarResize();
+  assert.equal(stored.get("assetwise.sidebarWidth"), "1151");
+  state.startSidebarResize(event);
+  state.moveSidebarResize({ clientX: 1100 });
+  assert.equal(state.sidebar.value, false);
+  assert.match(
+    descriptor.template.content,
+    /'--sidebar-w': `minmax\(0, \$\{sidebarWidth\}px\)`/,
   );
 });
 

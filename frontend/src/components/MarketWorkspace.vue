@@ -48,6 +48,7 @@ import HoldingsView from "./HoldingsView.vue";
 import StrategyView from "./StrategyView.vue";
 import CorrelationView from "./CorrelationView.vue";
 import FxRates from "./FxRates.vue";
+import FedImpact from "./FedImpact.vue";
 import {
   fetchNAS100Data,
   fetchStockData,
@@ -77,6 +78,7 @@ const navigationItems = [
   { id: "bill", label: "账单分析", icon: Receipt },
   { id: "treasury", label: "美债收益率", icon: Landmark },
   { id: "fx", label: "汇率", icon: Banknote },
+  { id: "fed", label: "美联储利率", icon: Landmark },
 ].map((item) => ({ ...item, icon: markRaw(item.icon) }));
 function loadNavigationOrder() {
   const defaults = navigationItems.map((item) => item.id);
@@ -154,7 +156,7 @@ function keyNavigationMove(event, id) {
   nextTick(() => button.focus());
 }
 const pageView = computed(() =>
-  ["bill", "treasury", "correlation", "fx"].includes(view.value),
+  ["bill", "treasury", "correlation", "fx", "fed"].includes(view.value),
 );
 const strategyName = ref("");
 const strategyDescription = ref(null);
@@ -359,10 +361,17 @@ const sidebarWidth = ref(
   Number(localStorage.getItem("assetwise.sidebarWidth")) || 0,
 );
 let sidebarDrag = null;
+function sidebarResizeLimit(sidebarElement) {
+  const body = sidebarElement.parentElement;
+  const rail = body.querySelector(".drawing-rail")?.offsetWidth || 0;
+  return Math.max(240, body.clientWidth - rail);
+}
 function startSidebarResize(event) {
+  const sidebarElement = event.currentTarget.parentElement;
   sidebarDrag = {
     x: event.clientX,
-    width: event.currentTarget.parentElement.offsetWidth,
+    width: sidebarElement.offsetWidth,
+    max: sidebarResizeLimit(sidebarElement),
   };
   event.currentTarget.setPointerCapture(event.pointerId);
 }
@@ -379,8 +388,9 @@ function moveSidebarResize(event) {
       );
     return;
   }
-  const max = Math.max(240, Math.min(640, window.innerWidth * 0.5));
-  sidebarWidth.value = Math.round(Math.min(Math.max(next, 240), max));
+  sidebarWidth.value = Math.round(
+    Math.min(Math.max(next, 240), sidebarDrag.max),
+  );
 }
 function endSidebarResize() {
   if (!sidebarDrag) return;
@@ -1216,12 +1226,15 @@ onUnmounted(() => {
     <TreasuryYields v-if="view === 'treasury'" :theme="theme" />
     <CorrelationView v-if="view === 'correlation'" />
     <FxRates v-if="view === 'fx'" />
+    <FedImpact v-if="view === 'fed'" />
 
     <div
       v-show="!pageView"
       class="workspace-body"
-      :class="{ 'sidebar-hidden': !sidebar }"
-      :style="sidebarWidth ? { '--sidebar-w': `${sidebarWidth}px` } : null"
+      :class="{ 'sidebar-hidden': !sidebar, 'sidebar-resized': sidebarWidth }"
+      :style="
+        sidebarWidth ? { '--sidebar-w': `minmax(0, ${sidebarWidth}px)` } : null
+      "
     >
       <aside class="drawing-rail" aria-label="图表工具">
         <button
@@ -1737,7 +1750,7 @@ onUnmounted(() => {
           class="sidebar-resize"
           role="separator"
           aria-orientation="vertical"
-          title="拖动调整宽度，拖到最右折叠，双击恢复"
+          title="拖动调整宽度，向左可拖到图表工具栏，拖到最右折叠，双击恢复"
           @pointerdown="startSidebarResize"
           @pointermove="moveSidebarResize"
           @pointerup="endSidebarResize"
