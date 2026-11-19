@@ -689,7 +689,7 @@ test("market summary resizes vertically within bounds, persists height and reset
   state.moveSummaryResize({ clientY: 450 });
   assert.equal(state.summaryHeight.value, 170);
   state.moveSummaryResize({ clientY: 0 });
-  assert.equal(state.summaryHeight.value, 270);
+  assert.equal(state.summaryHeight.value, 470);
   state.moveSummaryResize({ clientY: 1000 });
   assert.equal(state.summaryHeight.value, 48);
   state.endSummaryResize();
@@ -716,7 +716,7 @@ test("market summary resizes vertically within bounds, persists height and reset
   panel.parentElement.querySelector = () => ({ offsetHeight: 200 });
   state.startSummaryResize(event);
   state.moveSummaryResize({ clientY: 0 });
-  assert.equal(state.summaryHeight.value, 120);
+  assert.equal(state.summaryHeight.value, 320);
   assert.match(
     descriptor.template.content,
     /class="details-resize summary-resize"/,
@@ -749,11 +749,16 @@ test("strategy market summary and description panel resizes, collapses and persi
   const stored = new Map();
   const panel = {
     offsetHeight: 260,
-    parentElement: { offsetHeight: 800 },
+    parentElement: {
+      offsetHeight: 800,
+      querySelector: (selector) =>
+        selector === ".strategy-view" ? { offsetHeight: 316 } : null,
+    },
   };
   const state = {
     strategySummaryHeight: { value: 0 },
     strategySummaryDrag: null,
+    getComputedStyle: () => ({ paddingTop: "0px", paddingBottom: "16px" }),
     localStorage: {
       setItem: (key, value) => stored.set(key, value),
       removeItem: (key) => stored.delete(key),
@@ -776,7 +781,7 @@ test("strategy market summary and description panel resizes, collapses and persi
   state.moveStrategySummaryResize({ clientY: 350 });
   assert.equal(state.strategySummaryHeight.value, 310);
   state.moveStrategySummaryResize({ clientY: 0 });
-  assert.equal(state.strategySummaryHeight.value, 360);
+  assert.equal(state.strategySummaryHeight.value, 560);
   state.moveStrategySummaryResize({ clientY: 1000 });
   assert.equal(state.strategySummaryHeight.value, 48);
   state.endStrategySummaryResize();

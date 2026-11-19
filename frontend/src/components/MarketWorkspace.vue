@@ -253,13 +253,7 @@ let strategySummaryDrag = null;
 function summaryResizeLimit(panel) {
   const chartHeight =
     panel.parentElement.querySelector(".chart-surface")?.offsetHeight || 0;
-  return Math.max(
-    48,
-    Math.min(
-      panel.offsetHeight + chartHeight - 200,
-      Math.floor(panel.parentElement.offsetHeight * 0.45),
-    ),
-  );
+  return Math.max(48, panel.offsetHeight + chartHeight);
 }
 function startSummaryResize(event) {
   if (event.button !== 0) return;
@@ -302,7 +296,15 @@ function keySummaryResize(event) {
   localStorage.setItem("assetwise.summaryHeight", String(summaryHeight.value));
 }
 function strategySummaryResizeLimit(panel) {
-  return Math.max(48, Math.floor(panel.parentElement.offsetHeight * 0.45));
+  const strategyView = panel.parentElement.querySelector(".strategy-view");
+  if (!strategyView) return Math.max(48, panel.offsetHeight);
+  const style = getComputedStyle(strategyView);
+  const padding =
+    (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  return Math.max(
+    48,
+    Math.floor(panel.offsetHeight + strategyView.offsetHeight - padding),
+  );
 }
 function startStrategySummaryResize(event) {
   if (event.button !== 0) return;
@@ -1346,7 +1348,11 @@ onUnmounted(() => {
           </div>
         </section>
 
-        <div class="chart-surface" v-if="view === 'chart'">
+        <div
+          class="chart-surface"
+          :class="{ compressible: summaryHeight }"
+          v-if="view === 'chart'"
+        >
           <div class="ohlc-strip">
             <span class="bar-date">{{ activeBar?.date || "—" }}</span
             ><span
@@ -1563,6 +1569,9 @@ onUnmounted(() => {
             resizable: view === 'chart' || view === 'strategy',
             'strategy-summary': view === 'strategy',
             collapsed: view === 'strategy' && strategySummaryHeight === 48,
+            resized:
+              (view === 'chart' && summaryHeight) ||
+              (view === 'strategy' && strategySummaryHeight),
           }"
           :style="
             view === 'chart' && summaryHeight

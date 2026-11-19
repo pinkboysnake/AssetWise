@@ -127,6 +127,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .market-summary-panel { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--surface); }
 .market-summary-panel.resizable { padding-top: 8px; min-height: 48px; max-height: 45%; }
 .market-summary-panel.strategy-summary.resizable { padding-top: 8px; min-height: 48px; max-height: 45%; }
+.market-summary-panel.resizable.resized { flex: 0 1 auto; max-height: none; }
+.chart-surface.compressible { min-height: 0; overflow: hidden; }
+.chart-surface.compressible .plot-area { min-height: 0; }
 .market-summary-panel.strategy-summary.collapsed .market-summary-content { display: none; }
 .market-summary-content { min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .market-summary-content > .market-summary:first-child { border-top: 0; }
