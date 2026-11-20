@@ -126,7 +126,7 @@ const yFormat = (value, asset) =>
 const cellStyle = (value) =>
   Number.isFinite(value)
     ? {
-        backgroundColor: `rgba(${value >= 0 ? "38, 166, 154" : "239, 83, 80"}, ${0.04 + Math.abs(value) * 0.22})`,
+        backgroundColor: `rgb(var(--correlation-${value < 0 ? "cool" : "warm"}) / ${Math.abs(value) * 0.48})`,
       }
     : {};
 const tooltip = (asset, window) =>
@@ -663,6 +663,8 @@ onBeforeUnmount(() => {
   color: var(--red);
 }
 .correlation-page {
+  --correlation-cool: 59 130 246;
+  --correlation-warm: 234 125 45;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -796,10 +798,10 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .negative-dot {
-  background: #ef5350;
+  background: rgb(var(--correlation-cool));
 }
 .positive-dot {
-  background: #26a69a;
+  background: rgb(var(--correlation-warm));
 }
 .correlation-alert {
   display: flex;
