@@ -497,6 +497,7 @@ function navigationState(saved = null, blocked = false) {
     "Receipt",
     "Landmark",
     "Banknote",
+    "LayoutGrid",
   ])
     state[icon] = { render: () => null };
   const navigationNames = new Set([
@@ -542,6 +543,7 @@ test("navigation order restores valid saved tabs and recovers from malformed or 
     "treasury",
     "fx",
     "fed",
+    "finviz",
   ];
   for (const saved of [null, "invalid JSON", "{}", "null"])
     assert.deepEqual(
@@ -559,6 +561,7 @@ test("navigation order restores valid saved tabs and recovers from malformed or 
     "bill",
     "fx",
     "fed",
+    "finviz",
   ]);
   assert.deepEqual(
     Array.from(navigationState(null, true).navigationOrder.value),
@@ -580,11 +583,11 @@ test("navigation drag supports insertion on either side without switching the se
     },
   };
   state.startNavigationDrag(event, "chart");
-  state.previewNavigationDrop(event, "fed");
-  assert.equal(state.navigationDrop.value, "fed");
+  state.previewNavigationDrop(event, "finviz");
+  assert.equal(state.navigationDrop.value, "finviz");
   assert.equal(state.navigationDropAfter.value, true);
   assert.equal(state.navigationOrder.value[0], "chart");
-  state.dropNavigation(event, "fed");
+  state.dropNavigation(event, "finviz");
   assert.equal(state.navigationOrder.value.at(-1), "chart");
   assert.equal(state.view.value, "chart");
   assert.equal(state.draggedNavigation.value, null);
@@ -623,7 +626,7 @@ test("navigation drag supports insertion on either side without switching the se
   assert.equal(state.navigationOrder.value[1], "chart");
   assert.equal(focused, true);
   const blocked = navigationState(null, true);
-  blocked.reorderNavigation("chart", "fed", true);
+  blocked.reorderNavigation("chart", "finviz", true);
   assert.equal(blocked.navigationOrder.value.at(-1), "chart");
   const template = descriptor.template.content.match(
     /<nav class="main-nav"[\s\S]*?<\/nav>/,
@@ -635,8 +638,8 @@ test("navigation drag supports insertion on either side without switching the se
       setup: () => ({ ...state, orderedNavigation: state.orderedNavigation }),
     }),
   );
-  assert.equal((html.match(/<button\b/g) || []).length, 9);
-  assert.equal((html.match(/draggable="true"/g) || []).length, 9);
+  assert.equal((html.match(/<button\b/g) || []).length, 10);
+  assert.equal((html.match(/draggable="true"/g) || []).length, 10);
   assert.match(html, /aria-current="page"/);
   assert.ok(
     html.indexOf('data-view="strategy"') < html.indexOf('data-view="chart"'),

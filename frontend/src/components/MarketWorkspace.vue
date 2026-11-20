@@ -21,6 +21,7 @@ import {
   Expand,
   Landmark,
   Layers,
+  LayoutGrid,
   LoaderCircle,
   Maximize,
   Moon,
@@ -49,6 +50,7 @@ import StrategyView from "./StrategyView.vue";
 import CorrelationView from "./CorrelationView.vue";
 import FxRates from "./FxRates.vue";
 import FedImpact from "./FedImpact.vue";
+import FinvizMap from "./FinvizMap.vue";
 import {
   fetchNAS100Data,
   fetchStockData,
@@ -79,6 +81,7 @@ const navigationItems = [
   { id: "treasury", label: "美债收益率", icon: Landmark },
   { id: "fx", label: "汇率", icon: Banknote },
   { id: "fed", label: "美联储利率", icon: Landmark },
+  { id: "finviz", label: "板块地图", icon: LayoutGrid },
 ].map((item) => ({ ...item, icon: markRaw(item.icon) }));
 function loadNavigationOrder() {
   const defaults = navigationItems.map((item) => item.id);
@@ -156,7 +159,7 @@ function keyNavigationMove(event, id) {
   nextTick(() => button.focus());
 }
 const pageView = computed(() =>
-  ["bill", "treasury", "correlation", "fx", "fed"].includes(view.value),
+  ["bill", "treasury", "correlation", "fx", "fed", "finviz"].includes(view.value),
 );
 const strategyName = ref("");
 const strategyDescription = ref(null);
@@ -1227,6 +1230,7 @@ onUnmounted(() => {
     <CorrelationView v-if="view === 'correlation'" />
     <FxRates v-if="view === 'fx'" />
     <FedImpact v-if="view === 'fed'" />
+    <FinvizMap v-if="view === 'finviz'" />
 
     <div
       v-show="!pageView"
