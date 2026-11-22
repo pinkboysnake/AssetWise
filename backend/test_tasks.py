@@ -512,20 +512,41 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(int(params["period2"]) - int(params["period1"]), 7320 * 86400)
         self.assertEqual(params["interval"], "1d")
 
+    async def test_added_long_periods_fetch_and_clip_daily_history(self):
+        today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
+        end = datetime(today.year, today.month, today.day, 14, 30, tzinfo=timezone.utc)
+        for period, days in (("15y", 5490), ("25y", 9150), ("30y", 10980)):
+            with self.subTest(period=period):
+                payload = daily_payload(3)
+                payload["chart"]["result"][0]["timestamp"] = [
+                    int((end - timedelta(days=offset)).timestamp())
+                    for offset in (days + 1, days, days - 1)
+                ]
+                async with yahoo_response(payload) as requests:
+                    rows, _ = await _history("^NDX", period)
+                self.assertEqual([row["date"] for row in rows], [
+                    (today - timedelta(days=days)).isoformat(),
+                    (today - timedelta(days=days - 1)).isoformat(),
+                ])
+                params = requests[0].url.params
+                self.assertNotIn("range", params)
+                self.assertEqual(int(params["period2"]) - int(params["period1"]), days * 86400)
+                self.assertEqual(params["interval"], "1d")
+
     async def test_long_history_fallback_is_not_limited_to_ten_years(self):
         today = datetime.now(tasks.ZoneInfo("America/New_York")).date()
         stored = [
             {"date": (today - timedelta(days=7300)).isoformat()},
             {"date": today.isoformat()},
         ]
-        for period in ("20y", "max"):
+        for period in ("15y", "20y", "25y", "30y", "max"):
             with self.subTest(period=period):
                 async with yahoo_response({}, status=503):
                     with patch("app.tasks._is_live", return_value=True), \
                             patch("app.tasks.load_rows", AsyncMock(return_value=stored)) as load_rows, \
                             patch("app.tasks.load_latest", AsyncMock()) as load_latest:
                         rows, _ = await _history("^NDX", period)
-                        self.assertEqual(rows, stored)
+                        self.assertEqual(rows, tasks._clip(stored, period))
                         load_rows.assert_awaited_once_with(
                             "^NDX", start=tasks._period_start(period, today),
                         )

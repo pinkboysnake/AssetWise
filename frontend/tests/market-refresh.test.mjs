@@ -1215,7 +1215,10 @@ test("chart and strategy share the monthly range controls", () => {
       ["3y", "3年"],
       ["5y", "5年"],
       ["10y", "10年"],
+      ["15y", "15年"],
       ["20y", "20年"],
+      ["25y", "25年"],
+      ["30y", "30年"],
     ],
   );
   assert.match(
@@ -1249,7 +1252,10 @@ for (const [period, days] of [
   ["1mo", 31],
   ["3mo", 93],
   ["6mo", 186],
+  ["15y", 5490],
   ["20y", 7320],
+  ["25y", 9150],
+  ["30y", 10980],
 ]) {
   test(`${period} loads the requested chart range and matching strategy window`, async () => {
     const state = workspace({ period: { value: period } });

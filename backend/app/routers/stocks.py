@@ -64,7 +64,7 @@ async def get_correlations():
 @router.get("/{symbol}", response_model=DataResponse)
 async def get_stock(
     symbol: str,
-    period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, 20y, ytd, max"),
+    period: str = Query("1mo", description="时间周期: 1d, 5d, 1mo, 3mo, 6mo, 1y, 2y, 3y, 5y, 10y, 15y, 20y, 25y, 30y, ytd, max"),
     interval: str = Query("1d", pattern="^(1d|1h)$", description="K线周期: 1d(日线) 或 1h(小时线)"),
     refresh: bool = Query(False, description="跳过行情缓存重新核验，不绕过数据源限流"),
 ):

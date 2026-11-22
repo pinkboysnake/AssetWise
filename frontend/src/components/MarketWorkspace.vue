@@ -449,7 +449,10 @@ const periods = [
   { value: "3y", label: "3年" },
   { value: "5y", label: "5年" },
   { value: "10y", label: "10年" },
+  { value: "15y", label: "15年" },
   { value: "20y", label: "20年" },
+  { value: "25y", label: "25年" },
+  { value: "30y", label: "30年" },
 ];
 const title = computed(() => names[symbol.value] || symbol.value);
 const isIndex = (value) => value.startsWith("^");

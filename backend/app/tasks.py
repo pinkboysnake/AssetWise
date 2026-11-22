@@ -42,8 +42,10 @@ YIELD_INDICES = ("^IRX", "^FVX", "^TNX", "^TYX")
 PERIOD_DAYS = {
     "1d": 10, "5d": 20, "1mo": 31, "3mo": 93, "6mo": 186,
     "1y": 366, "2y": 732, "3y": 1096, "5y": 1830, "10y": 3660,
-    "20y": 7320, "ytd": 366, "max": 36500,
+    "15y": 5490, "20y": 7320, "25y": 9150, "30y": 10980,
+    "ytd": 366, "max": 36500,
 }
+LONG_PERIODS = {"15y", "20y", "25y", "30y", "max"}
 SHORT_PERIODS = {"1d", "5d", "1mo"}
 _client = None
 _correlation_pending = None
@@ -176,7 +178,7 @@ async def _request_yahoo(url, params):
 
 async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d", *, base_url=KLINE_URL):
     """从 Yahoo 拉取原始数据（不落库）"""
-    if period in ("20y", "max"):
+    if period in LONG_PERIODS:
         # range=max 会被 Yahoo 降级为月线，改用起止时间获取完整日线
         end = datetime.now(timezone.utc)
         start = end - timedelta(days=PERIOD_DAYS[period])
@@ -387,7 +389,7 @@ async def _history_fallback(symbol, period, interval, failure):
     if interval == "1d":
         today = datetime.now(ZoneInfo("America/New_York")).date()
         try:
-            if period in ("20y", "max"):
+            if period in LONG_PERIODS:
                 request = load_rows(symbol, start=_period_start(period, today))
             else:
                 request = load_latest(symbol, 2600)
