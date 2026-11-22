@@ -254,7 +254,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .strategy-card header strong { margin-left: auto; font-size: 10px; font-weight: 500; color: var(--muted); }
 .strategy-card header strong.positive { color: var(--green); }
 .strategy-card header strong.negative { color: var(--red); }
-.strategy-stats { margin: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.strategy-stats { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .strategy-stats > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .strategy-stats dt { color: var(--muted); font-size: 10px; }
 .strategy-stats dd { margin: 0; font: 500 14px 'IBM Plex Mono', monospace; color: var(--text); }

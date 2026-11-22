@@ -1353,9 +1353,7 @@ function maDcaCard(ctx, name, tag, period) {
 }
 
 // 周线上收盘低于 120 均线的周定投 100 元，回到均线上方停止
-function weeklyMaDcaCard(ctx, name, tag, period) {
-  const { series, start, dates, closes } = ctx;
-
+function weeklyCloseSeries(dates, closes) {
   const weeklyDates = [];
   const weeklyCloses = [];
   let currentWeek = null;
@@ -1373,6 +1371,12 @@ function weeklyMaDcaCard(ctx, name, tag, period) {
     }
   }
 
+  return { weeklyDates, weeklyCloses };
+}
+
+function weeklyMaDcaCard(ctx, name, tag, period) {
+  const { start, dates, closes } = ctx;
+  const { weeklyDates, weeklyCloses } = weeklyCloseSeries(dates, closes);
   if (weeklyCloses.length < period) return null;
 
   // 计算周线均线
@@ -2001,17 +2005,38 @@ function gradientDcaCard(ctx) {
 }
 
 function rsiDcaCard(ctx) {
+  const values = rsi(ctx.closes);
+  return boostedDcaCard(ctx, "我的策略·RSI超卖加码定投",
+    "日线RSI(14)<30 每日投1万元，否则每日投100元 · 只买不卖",
+    "超卖加码", (i) => values[i] !== null && values[i] < 30);
+}
+
+function weeklyBoostDcaCard(ctx) {
+  const { weeklyDates, weeklyCloses } = weeklyCloseSeries(ctx.dates, ctx.closes);
+  const ma = sma(weeklyCloses, 120);
+  const lastDate = new Date(`${weeklyDates.at(-1)}T00:00:00Z`);
+  // Without a subsequent week's bar, wait until the normal final session is over.
+  const endDay = ctx.symbol.endsWith("-USD") ? 7 : 5;
+  const weekday = lastDate.getUTCDay() || 7;
+  const lastConfirmed = weekday >= endDay && Date.now() >= lastDate.getTime() + 86400000;
+  const signals = new Set(weeklyDates.filter((date, i) =>
+    (i < weeklyDates.length - 1 || lastConfirmed) && ma[i] != null && weeklyCloses[i] < ma[i]));
+  return boostedDcaCard(ctx, "我的策略·周线MA120加码定投",
+    "每日100元，周收盘低于MA120时当日改投1万元 · 只买不卖",
+    "周线加码", (i) => signals.has(ctx.dates[i]));
+}
+
+function boostedDcaCard(ctx, name, tag, boostLabel, shouldBoost) {
   const { start, dates, closes } = ctx;
-  const values = rsi(closes);
   const buys = [];
   const flows = [];
   let invested = 0;
   let shares = 0;
-  let oversoldDays = 0;
+  let boostDays = 0;
   for (let i = start; i < closes.length; i++) {
-    const oversold = values[i] !== null && values[i] < 30;
-    const amount = oversold ? 10000 : DCA_AMOUNT;
-    if (oversold) oversoldDays++;
+    const boosted = shouldBoost(i);
+    const amount = boosted ? 10000 : DCA_AMOUNT;
+    if (boosted) boostDays++;
     invested += amount;
     shares += (amount * (1 - FEE_RATE)) / closes[i];
     buys.push({ date: dates[i], price: closes[i], amount });
@@ -2026,8 +2051,8 @@ function rsiDcaCard(ctx) {
     { date: dates.at(-1), amount: value },
   ]);
   return {
-    name: "我的策略·RSI超卖加码定投",
-    tag: "日线RSI(14)<30 每日投1万元，否则每日投100元 · 只买不卖",
+    name,
+    tag,
     group: "定投类",
     return: ret,
     annualized,
@@ -2035,7 +2060,7 @@ function rsiDcaCard(ctx) {
     buys,
     latest: {
       type: "buy",
-      text: `最近投入 ${buys.at(-1).amount.toLocaleString("en-US")} 元 · 超卖加码 ${oversoldDays} 天 · 共投入 ${invested.toLocaleString("en-US")} 元`,
+      text: `最近投入 ${buys.at(-1).amount.toLocaleString("en-US")} 元 · ${boostLabel} ${boostDays} 天 · 共投入 ${invested.toLocaleString("en-US")} 元`,
     },
     stats: dcaStats(ret, annualized, profit, ctx.buyHold, buys.length, invested),
     rows: buys
@@ -2043,7 +2068,7 @@ function rsiDcaCard(ctx) {
       .reverse()
       .map((row) => ({
         left: row.date,
-        center: `${row.amount > DCA_AMOUNT ? "超卖加码" : "普通定投"} ${row.amount.toLocaleString("en-US")} 元`,
+        center: `${row.amount > DCA_AMOUNT ? boostLabel : "普通定投"} ${row.amount.toLocaleString("en-US")} 元`,
         centerClass: "positive",
         right: pct(lastClose / row.price - 1),
         rightClass: tone(lastClose / row.price - 1),
@@ -2325,6 +2350,7 @@ export function buildStrategies({
     ),
     gradientDcaCard(ctx),
     rsiDcaCard(ctx),
+    weeklyBoostDcaCard(ctx),
     regularDcaCard(ctx),
     btcCard(ctx),
     crossCard(

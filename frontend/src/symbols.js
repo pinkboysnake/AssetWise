@@ -40,3 +40,18 @@ export const SYMBOL_NAMES = {
 // 与后端 tasks.SYMBOL_PATTERN 一致（数据库 symbol 列最长 16）
 export const isValidSymbol = (value) =>
   value.length <= 16 && /^\^?[A-Z0-9][A-Z0-9.-]{0,14}(=[XF])?$/.test(value);
+
+const tradingViewSymbols = {
+  "^NDX": "NASDAQ:NDX", "^IXIC": "NASDAQ:IXIC", "^GSPC": "SP:SPX",
+  "^IRX": "TVC:US03MY", "^FVX": "TVC:US05Y", "^TNX": "TVC:US10Y",
+  "^TYX": "TVC:US30Y", "^FTSE": "FTSE:UKX", "^N225": "INDEX:NKY",
+  "^KS11": "KRX:KOSPI", "CL=F": "NYMEX:CL1!", "BZ=F": "ICEEUR:BRN1!",
+  "DX-Y.NYB": "TVC:DXY", "HYPE32196-USD": "HYPEUSD", "PEPE24478-USD": "PEPEUSD",
+};
+
+export function tradingViewChartUrl(symbol, interval) {
+  const ticker = tradingViewSymbols[symbol] ?? symbol
+    .replace(/^\^/, "").replace(/-USD$/, "USD").replace(/=X$/, "");
+  const params = new URLSearchParams({ symbol: ticker, interval: `1${interval}` });
+  return `https://www.tradingview.com/chart/?${params}`;
+}

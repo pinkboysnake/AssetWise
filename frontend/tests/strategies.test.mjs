@@ -488,7 +488,7 @@ test("builds every strategy with finite metrics and unique names", () => {
     label: "苹果",
     reference: reference(count),
   });
-  assert.equal(list.length, 33);
+  assert.equal(list.length, 34);
   assert.equal(new Set(list.map((item) => item.name)).size, list.length);
   for (const item of list) {
     const inactiveDca = item.group === "定投类" && !item.buys.length;
@@ -518,6 +518,28 @@ test("builds every strategy with finite metrics and unique names", () => {
       "趋势类",
     ].sort(),
   );
+});
+
+test("weekly MA120 boost replaces the daily contribution only on qualifying weekly closes", () => {
+  const series = [];
+  const expectedBoosts = [];
+  for (let week = 0; week < 124; week++) {
+    const days = week === 121 ? 4 : week === 123 ? 3 : 5;
+    for (let day = 0; day < days; day++) {
+      const date = new Date(Date.parse("2020-01-06") + (week * 7 + day) * DAY)
+        .toISOString().slice(0, 10);
+      const close = week === 118 || (week >= 120 && week !== 122) ? 80 : 100;
+      series.push({ date, close, open: close, high: close, low: close, volume: 100 });
+      if ((week === 120 || week === 121) && day === days - 1) expectedBoosts.push(date);
+    }
+  }
+  const start = 118 * 5;
+  const card = buildStrategies({ series, windowStart: series[start].date,
+    symbol: "^NDX", label: "测试", reference: {} })
+    .find((item) => item.name === "我的策略·周线MA120加码定投");
+  assert.deepEqual(card.buys, series.slice(start).map(({ date, close }) => ({
+    date, price: close, amount: expectedBoosts.includes(date) ? 10000 : 100,
+  })));
 });
 
 test("fees reduce a flat-price DCA by exactly the fee rate", () => {

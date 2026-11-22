@@ -30,7 +30,6 @@ import {
   Plus,
   Receipt,
   RefreshCw,
-  Ruler,
   ScatterChart,
   Search,
   Star,
@@ -60,7 +59,7 @@ import {
 } from "../api/stockService";
 import { getStoredUser, logout } from "../api/authService";
 import { compact, number, percentText, price, signed, ticker } from "../format";
-import { SYMBOL_NAMES as names, isValidSymbol } from "../symbols";
+import { SYMBOL_NAMES as names, isValidSymbol, tradingViewChartUrl } from "../symbols";
 import { DEFAULT_THEME, THEME_OPTIONS } from "../theme";
 import { marketMetrics } from "../strategies";
 import { loadReferenceRows, referenceRows } from "../referenceStore";
@@ -1136,6 +1135,14 @@ onUnmounted(() => {
           {{ item.label }}
         </button>
       </div>
+      <a
+        v-if="view === 'chart' || view === 'strategy'"
+        class="tool-button"
+        :href="tradingViewChartUrl(symbol, interval)"
+        target="_blank"
+        rel="noopener noreferrer"
+        :title="`在新标签页查看 ${symbol} 的 TradingView 图表`"
+      >TradingView ↗</a>
       <span
         v-if="view === 'chart' || view === 'strategy'"
         class="toolbar-separator"
@@ -1280,27 +1287,6 @@ onUnmounted(() => {
           <Maximize :size="20" />
         </button>
         <span class="rail-divider"></span>
-        <button
-          class="icon-button"
-          :class="{ 'rail-active': measureMode }"
-          title="测量收益：在图中点击两点测区间涨跌幅"
-          aria-label="测量收益"
-          :aria-pressed="measureMode"
-          :disabled="view !== 'chart'"
-          @click="toggleMeasure"
-        >
-          <Ruler :size="21" />
-        </button>
-        <button
-          class="icon-button"
-          :class="{ 'rail-active': showAverage }"
-          title="移动平均线"
-          aria-label="移动平均线"
-          :aria-pressed="showAverage"
-          @click="showAverage = !showAverage"
-        >
-          <TrendingUp :size="21" />
-        </button>
         <button
           class="icon-button"
           title="导出当前K线 CSV"
