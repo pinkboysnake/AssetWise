@@ -44,13 +44,16 @@ async def lifespan(app: FastAPI):
         next_run_time=datetime.now(timezone.utc),
     )
 
-    # 添加定时任务 - 每天早上9:30执行（美国东部时间开盘）
+    # 每 30 分钟抓取一次纳斯达克100指数及成分股全量数据
     scheduler.add_job(
         fetch_nas100_data_task,
-        'cron',
-        hour=9,
-        minute=30,
-        timezone='US/Eastern'
+        "interval",
+        minutes=30,
+        id="nas100-full-fetch",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=300,
+        next_run_time=datetime.now(timezone.utc),
     )
     logger.info("纳斯达克100数据获取任务已添加")
 

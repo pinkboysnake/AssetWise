@@ -306,7 +306,7 @@ DATABASE_URL=postgresql://user:password@localhost:5432/nas100
 
 系统使用 APScheduler 实现定时任务：
 
-- 每天美国东部时间 9:30 AM 自动获取数据
+- 每 30 分钟自动获取数据（启动时立即执行一次）
 - 可以在 `backend/app/main.py` 中修改时间
 
 ## 日志

@@ -440,6 +440,11 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(jobs[0].kwargs["seconds"], 60)
         self.assertEqual(jobs[0].kwargs["max_instances"], 1)
         self.assertTrue(jobs[0].kwargs["coalesce"])
+        full = [call for call in scheduler.add_job.call_args_list if call.kwargs.get("id") == "nas100-full-fetch"]
+        self.assertEqual(len(full), 1)
+        self.assertEqual(full[0].args[1], "interval")
+        self.assertEqual(full[0].kwargs["minutes"], 30)
+        self.assertEqual(full[0].kwargs["max_instances"], 1)
 
     async def test_nas100_watchdog_forces_revalidation_and_handles_failure(self):
         snapshot = {"warning": None, "data_date": "2026-11-05"}
