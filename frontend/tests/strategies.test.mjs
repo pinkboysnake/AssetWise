@@ -488,7 +488,7 @@ test("builds every strategy with finite metrics and unique names", () => {
     label: "苹果",
     reference: reference(count),
   });
-  assert.equal(list.length, 34);
+  assert.equal(list.length, 46);
   assert.equal(new Set(list.map((item) => item.name)).size, list.length);
   for (const item of list) {
     const inactiveDca = item.group === "定投类" && !item.buys.length;
@@ -518,6 +518,40 @@ test("builds every strategy with finite metrics and unique names", () => {
       "趋势类",
     ].sort(),
   );
+});
+
+test("MA tier DCA checks MA20, MA60 then MA120 in order for every step", () => {
+  const tierAmounts = (closesAfter, priceAt) => {
+    const series = makeSeries(200 + closesAfter.length,
+      (i) => (i < 200 ? priceAt(i) : closesAfter[i - 200]));
+    const cards = buildStrategies({ series, windowStart: series[200].date,
+      symbol: "TEST", label: "测试", reference: {} })
+      .filter((item) => item.name.startsWith("我的策略·均线分档定投"));
+    return Object.fromEntries(cards.map((card) => [card.name, card.buys.map((buy) => buy.amount)]));
+  };
+  const rising = tierAmounts([300, 280, 260, 200], (i) => 100 + i);
+  assert.deepEqual(Object.keys(rising), [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    .map((step) => `我的策略·均线分档定投(差值${step})`));
+  assert.deepEqual(rising["我的策略·均线分档定投(差值20)"], [100, 120, 140, 160]);
+  assert.deepEqual(rising["我的策略·均线分档定投(差值100)"], [100, 200, 300, 400]);
+  // Above MA20 still uses the base amount even while below MA60 and MA120.
+  const falling = tierAmounts([215, 216], (i) => 400 - i);
+  assert.deepEqual(falling["我的策略·均线分档定投(差值30)"], [100, 100]);
+});
+
+test("weekly and monthly DCA buy on the first session of each period without a partial first period", () => {
+  const series = makeSeries(120, (i) => 100 + i)
+    .filter((row) => row.date !== "2022-01-17" && row.date !== "2022-03-01");
+  const cards = buildStrategies({ series, windowStart: "2022-01-05",
+    symbol: "TEST", label: "测试", reference: {} });
+  const buyDates = (name) => cards.find((item) => item.name === name).buys.map((buy) => buy.date);
+  const mondays = Array.from({ length: 23 }, (_, week) =>
+    new Date(Date.parse("2022-01-10") + week * 7 * DAY).toISOString().slice(0, 10));
+  mondays[1] = "2022-01-18";
+  assert.deepEqual(buyDates("普通定投·每周一100元"), mondays);
+  assert.deepEqual(buyDates("普通定投·每月1号100元"),
+    ["2022-02-01", "2022-03-02", "2022-04-01", "2022-05-02", "2022-06-01"]);
+  assert.equal(buyDates("普通定投·每日100元").length, series.length - 2);
 });
 
 test("weekly MA120 boost replaces the daily contribution only on qualifying weekly closes", () => {

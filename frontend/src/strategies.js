@@ -1358,9 +1358,7 @@ function weeklyCloseSeries(dates, closes) {
   const weeklyCloses = [];
   let currentWeek = null;
   for (let index = 0; index < dates.length; index++) {
-    const date = new Date(`${dates[index]}T00:00:00Z`);
-    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
-    const week = date.toISOString().slice(0, 10);
+    const week = weekKey(dates[index]);
     if (week !== currentWeek) {
       weeklyDates.push(dates[index]);
       weeklyCloses.push(closes[index]);
@@ -2004,6 +2002,62 @@ function gradientDcaCard(ctx) {
   };
 }
 
+const MA_TIER_DCA_STEPS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+const MA_TIER_PERIODS = [20, 60, 120];
+
+// 按 MA20 → MA60 → MA120 顺序判断，首个收盘价不低于的均线决定档位；均线未就绪视为未跌破
+function maTierDcaCard(ctx, step) {
+  const { start, dates, closes } = ctx;
+  const averages = MA_TIER_PERIODS.map((period) => sma(closes, period));
+  const buys = [];
+  const flows = [];
+  let invested = 0;
+  let shares = 0;
+  for (let i = start; i < closes.length; i++) {
+    let tier = averages.findIndex((average) => average[i] === null || closes[i] >= average[i]);
+    if (tier < 0) tier = averages.length;
+    const amount = DCA_AMOUNT + tier * step;
+    invested += amount;
+    shares += (amount * (1 - FEE_RATE)) / closes[i];
+    buys.push({ date: dates[i], price: closes[i], amount, tier });
+    flows.push({ date: dates[i], amount: -amount });
+  }
+  const lastClose = closes.at(-1);
+  const value = shares * lastClose;
+  const ret = value / invested - 1;
+  const profit = value - invested;
+  const annualized = annualize([
+    ...flows,
+    { date: dates.at(-1), amount: value },
+  ]);
+  const zones = ["MA20上方", "MA20~MA60", "MA60~MA120", "MA120下方"];
+  const amounts = zones.map((_, tier) => DCA_AMOUNT + tier * step);
+  return {
+    name: `我的策略·均线分档定投(差值${step})`,
+    tag: `MA20上${amounts[0]} / 20~60 ${amounts[1]} / 60~120 ${amounts[2]} / MA120下${amounts[3]}元 · 只买不卖`,
+    group: "定投类",
+    return: ret,
+    annualized,
+    profit,
+    buys: buys.map(({ date, price, amount }) => ({ date, price, amount })),
+    latest: {
+      type: "buy",
+      text: `当前${zones[buys.at(-1).tier]} 投 ${buys.at(-1).amount} 元 · 共投入 ${invested.toLocaleString("en-US")} 元 · 日均 ${(invested / buys.length).toFixed(0)} 元`,
+    },
+    stats: dcaStats(ret, annualized, profit, ctx.buyHold, buys.length, invested),
+    rows: buys
+      .slice(-6)
+      .reverse()
+      .map((row) => ({
+        left: row.date,
+        center: `${zones[row.tier]} 投 ${row.amount} 元`,
+        centerClass: row.tier ? "positive" : "",
+        right: pct(lastClose / row.price - 1),
+        rightClass: tone(lastClose / row.price - 1),
+      })),
+  };
+}
+
 function rsiDcaCard(ctx) {
   const values = rsi(ctx.closes);
   return boostedDcaCard(ctx, "我的策略·RSI超卖加码定投",
@@ -2076,50 +2130,90 @@ function boostedDcaCard(ctx, name, tag, boostLabel, shouldBoost) {
   };
 }
 
-function regularDcaCard(ctx) {
+function weekKey(date) {
+  const day = new Date(`${date}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  return day.toISOString().slice(0, 10);
+}
+
+// 每个周期（日/周/月）的第一个交易日定投 100 元；用完整历史判断，范围从周期中途开始时不补买
+function scheduledDcaCard(ctx, { name, tag, label, periodKey }) {
   const { series, start, dates, closes } = ctx;
-  const window = series.slice(start);
+  const window = series
+    .slice(start)
+    .filter((row, offset) => {
+      const i = start + offset;
+      return i === 0 || periodKey(dates[i - 1]) !== periodKey(row.date);
+    });
   const invested = window.length * DCA_AMOUNT;
   const value =
     window.reduce(
       (sum, row) => sum + (DCA_AMOUNT * (1 - FEE_RATE)) / row.close,
       0,
     ) * closes.at(-1);
-  const ret = value / invested - 1;
-  const annualized = annualize([
-    ...window.map((row) => ({ date: row.date, amount: -DCA_AMOUNT })),
-    { date: dates.at(-1), amount: value },
-  ]);
+  const ret = invested ? value / invested - 1 : null;
+  const profit = invested ? value - invested : null;
+  const annualized = invested
+    ? annualize([
+        ...window.map((row) => ({ date: row.date, amount: -DCA_AMOUNT })),
+        { date: dates.at(-1), amount: value },
+      ])
+    : null;
+  const buyHold = window.length ? closes.at(-1) / window[0].close - 1 : ctx.buyHold;
   return {
-    name: "普通定投·每日100元",
-    tag: "每个交易日定投100元",
+    name,
+    tag,
     group: "定投类",
     return: ret,
     annualized,
-    profit: value - invested,
+    profit,
     buys: window.map((row) => ({ date: row.date, price: row.close })),
-    latest: {
-      type: "buy",
-      text: `${window[0].date} 起每日定投 · 共 ${invested.toLocaleString("en-US")} 元`,
-    },
-    stats: dcaStats(
-      ret,
-      annualized,
-      value - invested,
-      ctx.buyHold,
-      window.length,
-      invested,
-    ),
-    rows: [
-      {
-        left: `${window[0].date} ~ ${window.at(-1).date}`,
-        center: "每日定投100元",
-        centerClass: "positive",
-        right: pct(ret),
-        rightClass: tone(ret),
-      },
-    ],
+    latest: invested
+      ? {
+          type: "buy",
+          text: `${window[0].date} 起${label} · 共 ${invested.toLocaleString("en-US")} 元`,
+        }
+      : { type: "hold", text: "所选范围内无定投日" },
+    stats: dcaStats(ret, annualized, profit, buyHold, window.length, invested),
+    rows: invested
+      ? [
+          {
+            left: `${window[0].date} ~ ${window.at(-1).date}`,
+            center: `${label}100元`,
+            centerClass: "positive",
+            right: pct(ret),
+            rightClass: tone(ret),
+          },
+        ]
+      : [],
   };
+}
+
+function regularDcaCard(ctx) {
+  return scheduledDcaCard(ctx, {
+    name: "普通定投·每日100元",
+    tag: "每个交易日定投100元",
+    label: "每日定投",
+    periodKey: (date) => date,
+  });
+}
+
+function weeklyRegularDcaCard(ctx) {
+  return scheduledDcaCard(ctx, {
+    name: "普通定投·每周一100元",
+    tag: "每周一定投100元（周一休市顺延至本周首个交易日）",
+    label: "每周定投",
+    periodKey: weekKey,
+  });
+}
+
+function monthlyRegularDcaCard(ctx) {
+  return scheduledDcaCard(ctx, {
+    name: "普通定投·每月1号100元",
+    tag: "每月1号定投100元（休市顺延至本月首个交易日）",
+    label: "每月定投",
+    periodKey: (date) => date.slice(0, 7),
+  });
 }
 
 function percentileOfSorted(sorted, percent) {
@@ -2349,9 +2443,12 @@ export function buildStrategies({
       60,
     ),
     gradientDcaCard(ctx),
+    ...MA_TIER_DCA_STEPS.map((step) => maTierDcaCard(ctx, step)),
     rsiDcaCard(ctx),
     weeklyBoostDcaCard(ctx),
     regularDcaCard(ctx),
+    weeklyRegularDcaCard(ctx),
+    monthlyRegularDcaCard(ctx),
     btcCard(ctx),
     crossCard(
       ctx,
