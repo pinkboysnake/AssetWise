@@ -345,7 +345,20 @@ async def _load_history(symbol, period, interval, ttl, is_live):
             else:
                 request = _fetch_yahoo(symbol, period, interval, base_url=base_url)
             rows, metadata = await asyncio.wait_for(request, timeout=6)
-        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError) as exc:
+        except (
+            asyncio.TimeoutError,
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            AttributeError,
+            OverflowError,
+            OSError,
+        ) as exc:
+            # Python 3.10 中 asyncio.TimeoutError 不属于 OSError，且 str() 为空
+            if isinstance(exc, asyncio.TimeoutError):
+                exc = RuntimeError("Yahoo Finance 请求超时")
             error = exc
             logger.warning("Yahoo Finance request failed for %s: %s", symbol, exc)
             if isinstance(exc, ProviderCooldown):

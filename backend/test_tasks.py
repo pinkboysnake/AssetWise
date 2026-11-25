@@ -281,6 +281,25 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(second[1]["database_fallback"])
         self.assertGreater(second[1]["retry_after"], 0)
 
+    async def test_provider_timeout_falls_back_to_database(self):
+        stored = [{"date": "2026-11-04", "close": 28437.17}]
+
+        async def hang(*args, **kwargs):
+            await asyncio.sleep(10)
+
+        async with yahoo_response({}):
+            with patch("app.tasks._fetch_yahoo", hang), \
+                    patch("app.tasks.load_latest", AsyncMock(return_value=stored)):
+                original = asyncio.wait_for
+                with patch(
+                    "app.tasks.asyncio.wait_for",
+                    lambda aw, timeout: original(aw, min(timeout, 0.01)),
+                ):
+                    rows, metadata = await _history("^NDX", "5d")
+        self.assertEqual(rows, stored)
+        self.assertTrue(metadata["database_fallback"])
+        self.assertEqual(metadata["failure_reason"], "Yahoo Finance 请求超时")
+
     async def test_force_refresh_bypasses_healthy_cache(self):
         async with yahoo_response(yahoo_payload()) as requests:
             with patch("app.tasks.cache", MemoryCache()), \
