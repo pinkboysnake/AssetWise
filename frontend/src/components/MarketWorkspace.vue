@@ -406,12 +406,18 @@ function resetSidebarResize() {
   sidebarWidth.value = 0;
   localStorage.removeItem("assetwise.sidebarWidth");
 }
+function detailsResizeLimit(panel) {
+  return Math.max(
+    48,
+    panel.parentElement.clientHeight || panel.parentElement.offsetHeight,
+  );
+}
 function startDetailsResize(event) {
   const panel = event.currentTarget.parentElement;
   detailsDrag = {
     y: event.clientY,
     height: panel.offsetHeight,
-    max: panel.parentElement.offsetHeight - 220,
+    max: detailsResizeLimit(panel),
   };
   event.currentTarget.setPointerCapture(event.pointerId);
 }
@@ -1796,86 +1802,88 @@ onUnmounted(() => {
           @pointercancel="endSidebarResize"
           @dblclick="resetSidebarResize"
         ></div>
-        <div class="watchlist-heading">
-          <h2>自选列表 <ChevronDown :size="13" /></h2>
-          <button
-            class="icon-button"
-            title="搜索标的"
-            aria-label="搜索标的"
-            @click="focusSearch"
-          >
-            <Plus :size="19" />
-          </button>
-        </div>
-        <label class="watchlist-search"
-          ><Search :size="15" /><input
-            ref="searchInput"
-            v-model="search"
-            placeholder="搜索代码或名称，可输入任意 Yahoo 代码"
-            aria-label="搜索代码或名称"
-            @keydown.enter="addSymbol"
-        /></label>
-        <div class="watchlist-columns">
-          <span>代码</span><span>最新价</span><span>涨跌幅</span>
-        </div>
-        <div class="watchlist-scroll">
-          <p v-if="listError" class="list-message" role="alert">
-            {{ listError }}<button @click="loadList">重试</button>
-          </p>
-          <p v-if="!filtered.length && !searchCandidate" class="list-message">
-            {{
-              search
-                ? "没有匹配的标的"
-                : "暂无自选标的，点击 + 搜索并点击星标添加"
-            }}
-          </p>
-          <button
-            v-if="searchCandidate"
-            class="watchlist-add"
-            :disabled="addingSymbol"
-            @click="addSymbol"
-          >
-            {{
-              addingSymbol
-                ? `正在查询 ${searchCandidate}…`
-                : `添加 ${searchCandidate} 到自选`
-            }}
-          </button>
-          <div
-            v-for="value in filtered"
-            :key="value"
-            class="watchlist-row"
-            :class="{ active: symbol === value }"
-          >
+        <div class="watchlist-top">
+          <div class="watchlist-heading">
+            <h2>自选列表 <ChevronDown :size="13" /></h2>
             <button
-              class="watchlist-select"
-              :aria-label="`查看 ${ticker(value)}`"
-              :aria-pressed="symbol === value"
-              @click="select(value)"
+              class="icon-button"
+              title="搜索标的"
+              aria-label="搜索标的"
+              @click="focusSearch"
             >
-              <span class="ticker-cell"
-                ><span class="ticker-symbol"
-                  ><Star
-                    :size="11"
-                    class="row-star"
-                    :class="{ starred: favorites.includes(value) }"
-                    :aria-label="`收藏 ${ticker(value)}`"
-                    @click.stop="toggleFavorite(value)"
-                  />{{ ticker(value) }}</span
-                ><small>{{ names[value] || "NASDAQ" }}</small></span
-              ><span class="watch-price">{{ price(quotes[value]?.close) }}</span
-              ><span
-                class="watch-change"
-                :class="
-                  (quotes[value]?.percent || 0) >= 0 ? 'positive' : 'negative'
-                "
-                >{{
-                  Number.isFinite(quotes[value]?.percent)
-                    ? `${signed(quotes[value].percent)}%`
-                    : "—"
-                }}</span
-              >
+              <Plus :size="19" />
             </button>
+          </div>
+          <label class="watchlist-search"
+            ><Search :size="15" /><input
+              ref="searchInput"
+              v-model="search"
+              placeholder="搜索代码或名称，可输入任意 Yahoo 代码"
+              aria-label="搜索代码或名称"
+              @keydown.enter="addSymbol"
+          /></label>
+          <div class="watchlist-columns">
+            <span>代码</span><span>最新价</span><span>涨跌幅</span>
+          </div>
+          <div class="watchlist-scroll">
+            <p v-if="listError" class="list-message" role="alert">
+              {{ listError }}<button @click="loadList">重试</button>
+            </p>
+            <p v-if="!filtered.length && !searchCandidate" class="list-message">
+              {{
+                search
+                  ? "没有匹配的标的"
+                  : "暂无自选标的，点击 + 搜索并点击星标添加"
+              }}
+            </p>
+            <button
+              v-if="searchCandidate"
+              class="watchlist-add"
+              :disabled="addingSymbol"
+              @click="addSymbol"
+            >
+              {{
+                addingSymbol
+                  ? `正在查询 ${searchCandidate}…`
+                  : `添加 ${searchCandidate} 到自选`
+              }}
+            </button>
+            <div
+              v-for="value in filtered"
+              :key="value"
+              class="watchlist-row"
+              :class="{ active: symbol === value }"
+            >
+              <button
+                class="watchlist-select"
+                :aria-label="`查看 ${ticker(value)}`"
+                :aria-pressed="symbol === value"
+                @click="select(value)"
+              >
+                <span class="ticker-cell"
+                  ><span class="ticker-symbol"
+                    ><Star
+                      :size="11"
+                      class="row-star"
+                      :class="{ starred: favorites.includes(value) }"
+                      :aria-label="`收藏 ${ticker(value)}`"
+                      @click.stop="toggleFavorite(value)"
+                    />{{ ticker(value) }}</span
+                  ><small>{{ names[value] || "NASDAQ" }}</small></span
+                ><span class="watch-price">{{ price(quotes[value]?.close) }}</span
+                ><span
+                  class="watch-change"
+                  :class="
+                    (quotes[value]?.percent || 0) >= 0 ? 'positive' : 'negative'
+                  "
+                  >{{
+                    Number.isFinite(quotes[value]?.percent)
+                      ? `${signed(quotes[value].percent)}%`
+                      : "—"
+                  }}</span
+                >
+              </button>
+            </div>
           </div>
         </div>
         <section
@@ -1887,7 +1895,7 @@ onUnmounted(() => {
             class="details-resize"
             role="separator"
             aria-orientation="horizontal"
-            title="拖动调整高度，双击恢复"
+            title="拖动调整高度，向上可拖到顶部，双击恢复"
             @pointerdown="startDetailsResize"
             @pointermove="moveDetailsResize"
             @pointerup="endDetailsResize"

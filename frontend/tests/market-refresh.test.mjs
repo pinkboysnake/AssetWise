@@ -787,6 +787,52 @@ test("watchlist sidebar drags left up to the drawing rail and collapses when dra
   );
 });
 
+test("instrument details panel drags all the way to the top of the sidebar and resets", () => {
+  const names = new Set([
+    "detailsResizeLimit",
+    "startDetailsResize",
+    "moveDetailsResize",
+    "endDetailsResize",
+    "resetDetailsResize",
+  ]);
+  const functions = script.scriptSetupAst
+    .filter(
+      (node) => node.type === "FunctionDeclaration" && names.has(node.id.name),
+    )
+    .map((node) => descriptor.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  const stored = new Map();
+  const state = {
+    detailsHeight: { value: 0 },
+    detailsDrag: null,
+    localStorage: {
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: (key) => stored.delete(key),
+    },
+  };
+  vm.createContext(state);
+  vm.runInContext(functions, state);
+  const panel = {
+    offsetHeight: 360,
+    parentElement: { clientHeight: 800, offsetHeight: 800 },
+  };
+  const event = {
+    clientY: 440,
+    pointerId: 4,
+    currentTarget: { parentElement: panel, setPointerCapture() {} },
+  };
+  state.startDetailsResize(event);
+  state.moveDetailsResize({ clientY: 0 });
+  assert.equal(state.detailsHeight.value, 800);
+  state.moveDetailsResize({ clientY: 1200 });
+  assert.equal(state.detailsHeight.value, 48);
+  state.endDetailsResize();
+  assert.equal(stored.get("assetwise.detailsHeight"), "48");
+  state.resetDetailsResize();
+  assert.equal(state.detailsHeight.value, 0);
+  assert.equal(stored.has("assetwise.detailsHeight"), false);
+});
+
 test("strategy market summary and description panel resizes, collapses and persists independently", () => {
   const names = new Set([
     "strategySummaryResizeLimit",
