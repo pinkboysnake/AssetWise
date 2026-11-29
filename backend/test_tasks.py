@@ -300,6 +300,44 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(metadata["database_fallback"])
         self.assertEqual(metadata["failure_reason"], "Yahoo Finance 请求超时")
 
+    async def test_pool_timeout_recreates_http_client_and_recovers(self):
+        broken_closed = False
+
+        class BrokenClient:
+            async def get(self, *args, **kwargs):
+                raise httpx.PoolTimeout("")
+
+            async def aclose(self):
+                nonlocal broken_closed
+                broken_closed = True
+
+        fresh_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=yahoo_payload())
+            )
+        )
+        try:
+            async with yahoo_response({}):
+                with patch("app.tasks._client", BrokenClient()), \
+                        patch("app.tasks._create_http_client", return_value=fresh_client), \
+                        patch("app.tasks.cache", MemoryCache()), \
+                        patch("app.tasks.upsert_rows", AsyncMock()), \
+                        patch("app.tasks._freshness_warning", return_value=None):
+                    rows, _ = await _history("^NDX", "5d")
+            self.assertTrue(broken_closed)
+            self.assertEqual(rows[-1]["close"], 109.0)
+        finally:
+            await fresh_client.aclose()
+
+    async def test_empty_httpx_error_records_exception_name(self):
+        stored = [{"date": "2026-11-04", "close": 28437.17}]
+        async with yahoo_response({}):
+            with patch("app.tasks._fetch_yahoo", AsyncMock(side_effect=httpx.ConnectTimeout(""))), \
+                    patch("app.tasks.load_latest", AsyncMock(return_value=stored)):
+                rows, metadata = await _history("^NDX", "5d")
+        self.assertEqual(rows, stored)
+        self.assertEqual(metadata["failure_reason"], "ConnectTimeout")
+
     async def test_force_refresh_bypasses_healthy_cache(self):
         async with yahoo_response(yahoo_payload()) as requests:
             with patch("app.tasks.cache", MemoryCache()), \

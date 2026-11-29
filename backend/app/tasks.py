@@ -59,16 +59,36 @@ class ProviderCooldown(httpx.HTTPError):
     pass
 
 
+def _create_http_client():
+    return httpx.AsyncClient(
+        timeout=12.0,
+        headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"},
+        limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
+    )
+
+
 def init_http():
     global _client, _provider_retry_at
     _provider_retry_at = 0
     _history_failures.clear()
     _latest_observations.clear()
-    _client = httpx.AsyncClient(
-        timeout=12.0,
-        headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"},
-        limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
-    )
+    _client = _create_http_client()
+
+
+async def _reset_http_client(broken_client):
+    global _client
+    if _client is not broken_client:
+        return
+    _client = _create_http_client()
+    try:
+        await broken_client.aclose()
+    except Exception:
+        logger.debug("关闭异常 HTTP 客户端失败", exc_info=True)
+
+
+def _format_error(exc):
+    text = str(exc)
+    return text if text else type(exc).__name__
 
 
 async def close_http():
@@ -160,7 +180,14 @@ async def _request_yahoo(url, params):
     global _provider_retry_at
     if monotonic() < _provider_retry_at:
         raise ProviderCooldown("Yahoo Finance 请求过于频繁（429），正在等待重试")
-    response = await _client.get(url, params=params, timeout=httpx.Timeout(6, connect=3))
+    client = _client
+    try:
+        # pool 超时短于外层 wait_for(6s)，确保连接池耗尽时能触发 PoolTimeout 并重建客户端
+        response = await client.get(url, params=params, timeout=httpx.Timeout(6, connect=3, pool=2))
+    except httpx.PoolTimeout:
+        logger.warning("Yahoo Finance HTTP 连接池超时，正在重建客户端")
+        await _reset_http_client(client)
+        raise
     if response.status_code == 429:
         retry_after = response.headers.get("Retry-After", "30")
         try:
@@ -360,7 +387,7 @@ async def _load_history(symbol, period, interval, ttl, is_live):
             if isinstance(exc, asyncio.TimeoutError):
                 exc = RuntimeError("Yahoo Finance 请求超时")
             error = exc
-            logger.warning("Yahoo Finance request failed for %s: %s", symbol, exc)
+            logger.warning("Yahoo Finance request failed for %s: %s", symbol, _format_error(exc))
             if isinstance(exc, ProviderCooldown):
                 break
             continue
@@ -390,7 +417,7 @@ async def _load_history(symbol, period, interval, ttl, is_live):
     failure = {
         "retry_at": max(monotonic() + delay, _provider_retry_at),
         "attempts": attempts,
-        "error": str(error),
+        "error": _format_error(error),
         "candidate": candidate,
     }
     _history_failures[key] = failure
@@ -585,7 +612,7 @@ async def get_quotes_batch(symbols: list[str], period: str = "5d"):
             try:
                 fetched = await _fetch_spark(missing[start:start + SPARK_BATCH], period)
             except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError) as exc:
-                logger.warning("Yahoo 批量行情失败，改为逐个获取: %s", exc)
+                logger.warning("Yahoo 批量行情失败，改为逐个获取: %s", _format_error(exc))
                 continue
             for symbol, (rows, metadata) in fetched.items():
                 if _freshness_warning(symbol, rows, metadata) or _older_than_known(symbol, rows, metadata):
