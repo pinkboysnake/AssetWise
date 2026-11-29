@@ -1,5 +1,7 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from datetime import datetime
+import httpx
+from app.fear_greed import get_fear_greed_index
 from app.tasks import get_latest_nas100_data
 from app.models import DataResponse
 
@@ -46,4 +48,20 @@ async def get_status():
         "status": "running",
         "message": "系统正常运行",
         "timestamp": datetime.now().isoformat()
+    }
+
+
+@router.get("/fear-greed")
+async def get_fear_greed(refresh: bool = False):
+    """
+    获取美股（CNN）与加密货币（Alternative.me）贪婪恐慌指数
+    """
+    try:
+        data = await get_fear_greed_index(force=refresh)
+    except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=f"获取贪婪恐慌指数失败：{exc}") from exc
+    return {
+        "status": "success",
+        "data": data,
+        "timestamp": datetime.now().isoformat(),
     }

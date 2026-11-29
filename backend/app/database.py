@@ -51,19 +51,6 @@ class DailyOHLC(Base):
     volume: Mapped[int] = mapped_column(BigInteger)
 
 
-class Holding(Base):
-    __tablename__ = "holdings"
-
-    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
-    quantity: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
-    addition: Mapped[float | None] = mapped_column(PRICE_DECIMAL, nullable=True)
-    # 自定义资产的计价币种（USD/CNY）；内置资产为空
-    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=text("CURRENT_TIMESTAMP")
-    )
-
-
 class Strategy(Base):
     __tablename__ = "strategies"
     __table_args__ = (
@@ -313,49 +300,6 @@ async def upsert_rows(symbol: str, rows: list[dict]):
             )
         for row in rows:
             await session.execute(stmt, {"symbol": symbol, **row})
-        await session.commit()
-
-
-async def load_holdings():
-    """读取持仓数据（SQLite 优先，无数据回退 MySQL），返回 (数量, 加仓金额, 自定义资产币种)"""
-    async def query(factory):
-        async with factory() as session:
-            result = await session.execute(
-                text("SELECT symbol, quantity, addition, currency FROM holdings ORDER BY symbol")
-            )
-            quantities = {}
-            additions = {}
-            currencies = {}
-            for row in result.mappings().all():
-                if row["quantity"] is not None:
-                    quantities[row["symbol"]] = float(row["quantity"])
-                if row["addition"] is not None:
-                    additions[row["symbol"]] = float(row["addition"])
-                if row["currency"]:
-                    currencies[row["symbol"]] = row["currency"]
-            return quantities, additions, currencies
-
-    return await _with_fallback(query)
-
-
-async def save_holdings(quantities: dict, additions: dict, currencies: dict):
-    """覆盖式保存持仓数据"""
-    symbols = sorted(set(quantities) | set(additions) | set(currencies))
-    async with Session() as session:
-        await session.execute(text("DELETE FROM holdings"))
-        for symbol in symbols:
-            await session.execute(
-                text(
-                    "INSERT INTO holdings (symbol, quantity, addition, currency) "
-                    "VALUES (:symbol, :quantity, :addition, :currency)"
-                ),
-                {
-                    "symbol": symbol,
-                    "quantity": quantities.get(symbol),
-                    "addition": additions.get(symbol),
-                    "currency": currencies.get(symbol),
-                },
-            )
         await session.commit()
 
 

@@ -42,15 +42,16 @@ import {
 } from "lucide-vue-next";
 import CandleChart from "./CandleChart.vue";
 import ClockLabel from "./ClockLabel.vue";
+import FearGreedGauge from "./FearGreedGauge.vue";
 import BillAnalysis from "./BillAnalysis.vue";
 import TreasuryYields from "./TreasuryYields.vue";
-import HoldingsView from "./HoldingsView.vue";
 import StrategyView from "./StrategyView.vue";
 import CorrelationView from "./CorrelationView.vue";
 import FxRates from "./FxRates.vue";
 import FedImpact from "./FedImpact.vue";
 import FinvizMap from "./FinvizMap.vue";
 import {
+  fetchFearGreed,
   fetchNAS100Data,
   fetchStockData,
   fetchStockQuotes,
@@ -73,7 +74,6 @@ const view = ref("chart");
 const navigationItems = [
   { id: "chart", label: "行情图表", icon: CandlestickChart },
   { id: "strategy", label: "交易策略", icon: Target },
-  { id: "holdings", label: "持仓分析", icon: BarChart3 },
   { id: "data", label: "历史数据", icon: Table2 },
   { id: "correlation", label: "相关系数", icon: ScatterChart },
   { id: "bill", label: "账单分析", icon: Receipt },
@@ -223,6 +223,9 @@ const rows = ref([]);
 const strategyRows = ref([]);
 let strategySymbol = "";
 const quotes = ref({});
+const fearGreed = ref({ stock: null, crypto: null });
+const fearGreedLoading = ref(false);
+const fearGreedError = ref("");
 const hovered = ref(null);
 const loading = ref(true);
 const error = ref("");
@@ -432,10 +435,12 @@ let requestId = 0;
 let disposed = false;
 let poll;
 let quotePoll;
+let fearGreedPoll;
 let liveRefreshing = false;
 let quotesRefreshing = false;
 const LIVE_REFRESH_MS = 3000;
 const QUOTE_REFRESH_MS = 10000;
+const FEAR_GREED_REFRESH_MS = 15 * 60 * 1000;
 const MAX_CHECK_AGE_MS = 90000;
 let lastVerifiedAt = 0;
 let consecutiveFailures = 0;
@@ -473,6 +478,30 @@ const exchangeOf = (value) =>
 const latest = computed(() => rows.value.at(-1));
 const quote = computed(() => quotes.value[symbol.value]);
 const rising = computed(() => (quote.value?.change || 0) >= 0);
+const isCryptoSymbol = computed(() => symbol.value.endsWith("-USD"));
+const activeFearGreed = computed(() =>
+  isCryptoSymbol.value ? fearGreed.value.crypto : fearGreed.value.stock,
+);
+const fearGreedTitle = computed(() =>
+  isCryptoSymbol.value ? "加密贪婪恐慌" : "贪婪恐慌",
+);
+const fearGreedHint = computed(() => {
+  const item = activeFearGreed.value;
+  if (!item) return fearGreedError.value || "市场情绪贪婪恐慌指数（0 极度恐慌 ~ 100 极度贪婪）";
+  const parts = [`${item.source}：${item.score}（${item.label}）`];
+  if (Number.isFinite(item.previous_close)) {
+    const diff = item.score - item.previous_close;
+    parts.push(`较前值 ${diff >= 0 ? "+" : ""}${diff.toFixed(1)}（前值 ${item.previous_close}）`);
+  }
+  if (Number.isFinite(item.previous_1_week)) parts.push(`1周前 ${item.previous_1_week}`);
+  if (Number.isFinite(item.previous_1_month)) parts.push(`1月前 ${item.previous_1_month}`);
+  if (item.updated_at) {
+    const parsed = new Date(item.updated_at);
+    if (!Number.isNaN(parsed.getTime()))
+      parts.push(`更新 ${parsed.toLocaleString("zh-CN", { hour12: false })}`);
+  }
+  return parts.join(" · ");
+});
 const measureReturn = computed(() =>
   measureResult.value
     ? measureResult.value.to.price / measureResult.value.from.price - 1
@@ -867,6 +896,24 @@ async function refreshQuotes() {
   }
 }
 
+async function loadFearGreed(force = false) {
+  if (fearGreedLoading.value) return;
+  fearGreedLoading.value = true;
+  fearGreedError.value = "";
+  try {
+    const response = await fetchFearGreed({ forceRefresh: force });
+    if (disposed) return;
+    fearGreed.value = {
+      stock: response.data?.stock ?? fearGreed.value.stock,
+      crypto: response.data?.crypto ?? fearGreed.value.crypto,
+    };
+  } catch (failure) {
+    if (!disposed) fearGreedError.value = failure.message || "获取贪婪恐慌指数失败";
+  } finally {
+    if (!disposed) fearGreedLoading.value = false;
+  }
+}
+
 async function loadList() {
   listError.value = "";
   try {
@@ -1003,6 +1050,7 @@ onMounted(() => {
   window.addEventListener("offline", markOffline);
   load();
   loadList();
+  loadFearGreed();
   fetchSystemStatus()
     .then((response) => {
       if (!disposed) connected.value = response.status === "running";
@@ -1025,6 +1073,9 @@ onMounted(() => {
     .catch(() => {});
   poll = setInterval(refreshLive, LIVE_REFRESH_MS);
   quotePoll = setInterval(refreshQuotes, QUOTE_REFRESH_MS);
+  fearGreedPoll = setInterval(() => {
+    if (!document.hidden && navigator.onLine) loadFearGreed();
+  }, FEAR_GREED_REFRESH_MS);
 });
 onUnmounted(() => {
   disposed = true;
@@ -1036,6 +1087,7 @@ onUnmounted(() => {
   window.removeEventListener("offline", markOffline);
   clearInterval(poll);
   clearInterval(quotePoll);
+  clearInterval(fearGreedPoll);
   clearTimeout(noticeTimer);
 });
 </script>
@@ -1200,7 +1252,7 @@ onUnmounted(() => {
         title="刷新行情"
         aria-label="刷新行情"
         :disabled="loading"
-        @click="load(false, true)"
+        @click="load(false, true); loadFearGreed(true)"
       >
         <RefreshCw :size="17" :class="{ spinning: loading }" />
       </button>
@@ -1500,12 +1552,6 @@ onUnmounted(() => {
           :active-name="strategyName"
           @select="strategyName = $event"
           @describe="strategyDescription = $event"
-        />
-
-        <HoldingsView
-          v-else-if="view === 'holdings'"
-          :theme="theme"
-          @notify="notify"
         />
 
         <div v-else class="history-view">
@@ -1890,6 +1936,12 @@ onUnmounted(() => {
               <dd>{{ rows.length }} 个交易日</dd>
             </div>
           </dl>
+          <FearGreedGauge
+            :title="fearGreedTitle"
+            :data="activeFearGreed"
+            :loading="fearGreedLoading"
+            :hint="fearGreedHint"
+          />
         </section>
       </aside>
     </div>

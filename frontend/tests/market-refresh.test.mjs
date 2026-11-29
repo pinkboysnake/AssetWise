@@ -536,7 +536,6 @@ test("navigation order restores valid saved tabs and recovers from malformed or 
   const defaults = [
     "chart",
     "strategy",
-    "holdings",
     "data",
     "correlation",
     "bill",
@@ -555,7 +554,6 @@ test("navigation order restores valid saved tabs and recovers from malformed or 
     "treasury",
     "chart",
     "strategy",
-    "holdings",
     "data",
     "correlation",
     "bill",

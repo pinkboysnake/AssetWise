@@ -192,9 +192,23 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .details-meta { display: flex; align-items: center; justify-content: space-between; font-size: 9px; color: var(--muted); margin: 14px 0 15px; }
 .details-meta i { width: 5px; height: 5px; display: inline-block; background: var(--green); margin-right: 4px; border-radius: 50%; }
 .instrument-details dl { margin: 0; padding-top: 13px; border-top: 1px solid var(--border); display: grid; gap: 10px; }
-.instrument-details dl div { display: flex; justify-content: space-between; gap: 9px; font-size: 10px; }
+.instrument-details dl > div { display: flex; justify-content: space-between; gap: 9px; font-size: 10px; }
 .instrument-details dt { color: var(--muted); }
 .instrument-details dd { margin: 0; font-family: 'IBM Plex Mono', 'Noto Sans SC', monospace; }
+.fg-gauge { margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.fg-gauge-head { width: 100%; display: flex; align-items: center; justify-content: space-between; font-size: 10px; }
+.fg-gauge-title { color: var(--muted); }
+.fg-gauge-source { font: 9px 'IBM Plex Mono', monospace; color: var(--muted); opacity: .8; }
+.fg-gauge-svg { width: 100%; max-width: 192px; height: auto; overflow: visible; display: block; margin-top: 2px; }
+.fg-gauge-tick { stroke: var(--muted); stroke-width: 1; opacity: .55; }
+.fg-gauge-scale { fill: var(--muted); font: 9px 'IBM Plex Mono', monospace; }
+.fg-gauge-needle { transform-origin: 100px 94px; transition: transform .55s cubic-bezier(.22, 1, .36, 1); }
+.fg-gauge-readout { display: flex; align-items: center; gap: 7px; margin-top: -2px; }
+.fg-gauge-score { font: 600 18px 'IBM Plex Mono', monospace; line-height: 1; }
+.fg-gauge-label { font-size: 10px; font-weight: 500; line-height: 1.2; padding: 1px 6px; border: 1px solid currentColor; border-radius: 999px; }
+.fg-gauge-status { font-size: 10px; color: var(--muted); }
+.fg-gauge-foot { width: 100%; display: flex; justify-content: space-between; font: 9px 'IBM Plex Mono', 'Noto Sans SC', monospace; color: var(--muted); margin-top: 2px; }
+@media (prefers-reduced-motion: reduce) { .fg-gauge-needle { transition: none; } }
 .status-bar { min-height: 24px; display: flex; align-items: center; gap: 20px; padding: 0 13px; border-top: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 9px; }
 .status-bar > span:first-child { display: flex; align-items: center; gap: 7px; }
 .source-label > span { padding: 0 5px; }
@@ -259,56 +273,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .strategy-stats dt { color: var(--muted); font-size: 10px; }
 .strategy-stats dd { margin: 0; font: 500 14px 'IBM Plex Mono', monospace; color: var(--text); }
 .strategy-signals { border-top: 1px solid var(--border); display: flex; flex-direction: column; max-height: 230px; overflow-y: auto; }
-.holdings-view { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 24px 16px; }
-.holdings-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 0 8px; }
-.holdings-heading h2 { font-size: 12px; font-weight: 500; }
-.holdings-heading span { color: var(--muted); font-size: 9px; }
-.holdings-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 380px) minmax(0, 1fr); gap: 14px; }
-.holdings-pie-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 22px; min-height: 280px; }
-.holdings-pie-summary { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 10px; }
-.holdings-editor { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; padding: 14px 16px; gap: 2px; overflow: auto; }
-.holdings-editor-head, .holdings-editor-row { display: grid; grid-template-columns: minmax(130px, 1.2fr) minmax(110px, 1fr) 100px 96px 160px 150px 62px; gap: 10px; align-items: center; }
-.holdings-editor-head { color: var(--muted); font-size: 9px; padding-bottom: 9px; border-bottom: 1px solid var(--border); }
-.holdings-editor-head span:not(:first-child) { text-align: right; }
-.holdings-editor-row { padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 11px; }
-.asset-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.asset-cell i { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-.asset-cell b { font-weight: 500; white-space: nowrap; }
-.asset-cell small { color: var(--muted); font: 9px 'IBM Plex Mono', monospace; }
-.qty-cell { display: flex; align-items: center; gap: 6px; }
-.qty-cell input { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); padding: 7px 8px; font: 11px 'IBM Plex Mono', monospace; outline: none; }
-.qty-cell input:focus { border-color: var(--accent); }
-.qty-cell input::-webkit-outer-spin-button, .qty-cell input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.qty-cell span { color: var(--muted); font-size: 9px; white-space: nowrap; }
-.price-cell, .pct-cell { color: var(--muted); font: 10px 'IBM Plex Mono', monospace; text-align: right; }
-.day-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font: 10px 'IBM Plex Mono', monospace; text-align: right; }
-.day-cell b { font-weight: 500; }
-.day-cell small { font-size: 9px; color: var(--muted); }
-.day-cell.positive small, .day-cell.negative small { color: inherit; opacity: 0.75; }
-.day-cell:not(.positive):not(.negative) { color: var(--muted); }
-.holdings-editor-total.day-total { border-top: none; margin-top: 0; padding: 3px 0 4px; }
-.holdings-editor-total.day-total strong { font-size: 13px; }
-.qty-cell input:disabled { opacity: 0.45; cursor: not-allowed; }
-.holdings-editor-total { display: flex; align-items: center; justify-content: space-between; padding: 13px 0 4px; border-top: 1px solid var(--border); margin-top: 10px; }
-.holdings-editor-total.add-total { border-top: none; margin-top: 0; padding: 3px 0 4px; }
-.holdings-editor-total.add-total strong { font-size: 13px; color: var(--muted); }
-.holdings-editor-total span { color: var(--muted); }
-.holdings-editor-total strong { font: 600 16px 'IBM Plex Mono', monospace; }
-.holdings-editor-note { color: var(--muted); font-size: 9px; margin-top: 6px; }
-.holdings-warning { margin: 0 0 8px; padding: 7px 10px; color: var(--red); background: var(--surface); border: 1px solid var(--red); border-radius: 4px; font-size: 10px; }
-.holdings-add { display: flex; gap: 8px; padding: 10px 0 2px; }
-.holdings-add input { flex: 1; min-width: 0; padding: 6px 9px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; }
-.holdings-add select, .holdings-add button { padding: 6px 10px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; }
-.holdings-add button { color: var(--accent); border-color: var(--accent); cursor: pointer; }
-.holdings-add button:disabled { opacity: .5; cursor: default; }
-.asset-remove { display: inline-grid; place-items: center; margin-left: 4px; padding: 1px; color: var(--muted); border-radius: 3px; }
-.asset-remove:hover:not(:disabled) { color: var(--red); }
-.asset-remove:disabled { opacity: .35; cursor: not-allowed; }
-@media (max-width: 1050px) {
-	.holdings-layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-	.holdings-pie-card { min-height: 240px; }
-	.holdings-editor-head, .holdings-editor-row { grid-template-columns: minmax(110px, 1.2fr) minmax(90px, 1fr) 85px 82px 135px 125px 55px; }
-}
 .signal-row { display: flex; align-items: center; gap: 10px; padding: 7px 2px; border-bottom: 1px solid var(--border); font: 11px 'IBM Plex Mono', monospace; }
 .signal-row b { font-weight: 500; }
 .signal-row span:last-child { margin-left: auto; color: var(--text); }
