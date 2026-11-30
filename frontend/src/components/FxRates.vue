@@ -46,6 +46,21 @@ const FLAGS = {
     '<rect width="30" height="20" fill="#de2910"/>' +
     dots(5, 15, 10, 3, 2.4, "#fff") +
     dots(5, 15, 10, 2.4, 0.35, "#de2910", Math.PI / 5),
+  TWD:
+    '<rect width="30" height="20" fill="#fe3b4b"/>' +
+    '<rect width="15" height="10" fill="#3b4cc0"/>' +
+    Array.from({ length: 12 }, (_, i) => {
+      const a = (i * Math.PI) / 6;
+      const d = 0.22;
+      const tipX = (7.5 + 3.85 * Math.sin(a)).toFixed(2);
+      const tipY = (5 - 3.85 * Math.cos(a)).toFixed(2);
+      const lX = (7.5 + 2.35 * Math.sin(a - d)).toFixed(2);
+      const lY = (5 - 2.35 * Math.cos(a - d)).toFixed(2);
+      const rX = (7.5 + 2.35 * Math.sin(a + d)).toFixed(2);
+      const rY = (5 - 2.35 * Math.cos(a + d)).toFixed(2);
+      return `<polygon points="${tipX},${tipY} ${lX},${lY} ${rX},${rY}" fill="#fff"/>`;
+    }).join("") +
+    '<circle cx="7.5" cy="5" r="2.0" fill="#fff"/>',
   KRW:
     '<rect width="30" height="20" fill="#fff"/>' +
     '<path d="M10 10a5 5 0 0 1 10 0z" fill="#cd2e3a"/><path d="M10 10a5 5 0 0 0 10 0z" fill="#0047a0"/>' +

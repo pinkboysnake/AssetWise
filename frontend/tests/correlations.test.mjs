@@ -9,6 +9,7 @@ import {
   CORRELATION_ASSETS,
   CORRELATION_BASES,
   CORRELATION_PERIODS,
+  CRYPTO_CORRELATION_ASSETS,
   assetCorrelation,
   correlationMatrix,
   correlationStart,
@@ -62,7 +63,7 @@ test("scatter axes show only midpoint values while preserving every grid line", 
       template: `<svg>${grid}</svg>`,
       setup: () => ({
         ...state,
-        xExtent: state.xExtent.value,
+        group: { xExtent: state.xExtent.value },
         baseline: { measure: xMeasure },
         asset: { measure: yMeasure, extent: 0.04 },
       }),
@@ -138,11 +139,17 @@ function correlationView(fetchCorrelationHistory) {
   );
   const { descriptor } = parse(source);
   const script = compileScript(descriptor, { id: "correlation-range-test" });
+  const loadedAssets = script.scriptSetupAst.find(
+    (node) =>
+      node.type === "VariableDeclaration" &&
+      node.declarations.some((item) => item.id.name === "LOADED_ASSETS"),
+  );
   const load = script.scriptSetupAst.find(
     (node) => node.type === "FunctionDeclaration" && node.id.name === "load",
   );
   const state = {
     CORRELATION_BASES,
+    CRYPTO_CORRELATION_ASSETS,
     markRaw,
     requestId: 0,
     loading: { value: false },
@@ -154,7 +161,7 @@ function correlationView(fetchCorrelationHistory) {
   };
   vm.createContext(state);
   vm.runInContext(
-    descriptor.scriptSetup.content.slice(load.start, load.end),
+    `${descriptor.scriptSetup.content.slice(loadedAssets.start, loadedAssets.end)}\n${descriptor.scriptSetup.content.slice(load.start, load.end)}; this.LOADED_ASSETS = LOADED_ASSETS;`,
     state,
   );
   return state;
@@ -163,11 +170,12 @@ function correlationView(fetchCorrelationHistory) {
 test("loads every asset with one compact snapshot without deep proxies", async () => {
   let requests = 0;
   const rows = series([100, 101, 103.02, 101.9898]);
+  const allAssets = [...CORRELATION_BASES, ...CRYPTO_CORRELATION_ASSETS];
   const state = correlationView(async () => {
     requests++;
     return {
       history: Object.fromEntries(
-        CORRELATION_BASES.map((asset) => [asset.symbol, rows]),
+        allAssets.map((asset) => [asset.symbol, rows]),
       ),
       errors: {},
       timestamp: asOf.toISOString(),
@@ -177,7 +185,7 @@ test("loads every asset with one compact snapshot without deep proxies", async (
   assert.equal(requests, 1);
   assert.equal(
     Object.keys(state.history.value).length,
-    CORRELATION_BASES.length,
+    allAssets.length,
   );
   assert.equal(Object.keys(state.errors.value).length, 0);
   assert.equal(state.loading.value, false);
@@ -186,6 +194,7 @@ test("loads every asset with one compact snapshot without deep proxies", async (
 });
 
 test("a failed snapshot clears loading and can be retried", async () => {
+  const allAssets = [...CORRELATION_BASES, ...CRYPTO_CORRELATION_ASSETS];
   const state = correlationView(async () => {
     throw new Error("network unavailable");
   });
@@ -194,7 +203,7 @@ test("a failed snapshot clears loading and can be retried", async () => {
   assert.equal(state.errors.value.GLD, "network unavailable");
   state.fetchCorrelationHistory = async () => ({
     history: Object.fromEntries(
-      CORRELATION_BASES.map((asset) => [
+      allAssets.map((asset) => [
         asset.symbol,
         series([100, 101, 102, 103]),
       ]),
@@ -206,7 +215,7 @@ test("a failed snapshot clears loading and can be retried", async () => {
   assert.equal(Object.keys(state.errors.value).length, 0);
   assert.equal(
     Object.keys(state.history.value).length,
-    CORRELATION_BASES.length,
+    allAssets.length,
   );
 });
 

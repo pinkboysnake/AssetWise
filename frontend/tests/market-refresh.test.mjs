@@ -636,8 +636,8 @@ test("navigation drag supports insertion on either side without switching the se
       setup: () => ({ ...state, orderedNavigation: state.orderedNavigation }),
     }),
   );
-  assert.equal((html.match(/<button\b/g) || []).length, 10);
-  assert.equal((html.match(/draggable="true"/g) || []).length, 10);
+  assert.equal((html.match(/<button\b/g) || []).length, 9);
+  assert.equal((html.match(/draggable="true"/g) || []).length, 9);
   assert.match(html, /aria-current="page"/);
   assert.ok(
     html.indexOf('data-view="strategy"') < html.indexOf('data-view="chart"'),

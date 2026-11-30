@@ -30,6 +30,21 @@ _cache: dict[str, dict] = {
     "stock": {"at": 0.0, "data": None},
     "crypto": {"at": 0.0, "data": None},
 }
+_client: httpx.AsyncClient | None = None
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(timeout=12.0, headers=_HEADERS, follow_redirects=True)
+    return _client
+
+
+async def close_http() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
 
 
 def _rating_from_score(score: float) -> str:
@@ -60,10 +75,9 @@ def _round_optional(value) -> float | None:
 
 
 async def _fetch_cnn_stock() -> dict:
-    async with httpx.AsyncClient(timeout=12.0, headers=_HEADERS, follow_redirects=True) as client:
-        response = await client.get(CNN_FEAR_GREED_URL)
-        response.raise_for_status()
-        payload = response.json()
+    response = await _get_client().get(CNN_FEAR_GREED_URL)
+    response.raise_for_status()
+    payload = response.json()
 
     fg = payload.get("fear_and_greed") if isinstance(payload, dict) else None
     if not isinstance(fg, dict) or fg.get("score") is None:
@@ -85,10 +99,9 @@ async def _fetch_cnn_stock() -> dict:
 
 
 async def _fetch_alternative_crypto() -> dict:
-    async with httpx.AsyncClient(timeout=12.0, headers=_HEADERS, follow_redirects=True) as client:
-        response = await client.get(CRYPTO_FEAR_GREED_URL, params={"limit": 2})
-        response.raise_for_status()
-        payload = response.json()
+    response = await _get_client().get(CRYPTO_FEAR_GREED_URL, params={"limit": 2})
+    response.raise_for_status()
+    payload = response.json()
 
     items = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(items, list) or not items or items[0].get("value") is None:

@@ -15,14 +15,28 @@ CACHE_SECONDS = 3600
 HISTORY_YEARS = 10
 
 _cache: dict = {"at": 0.0, "data": None}
+_client: httpx.AsyncClient | None = None
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(timeout=30, follow_redirects=True)
+    return _client
+
+
+async def close_http() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
 
 
 async def _download() -> dict[str, list[dict]]:
     start = (date.today() - timedelta(days=365 * HISTORY_YEARS + 10)).isoformat()
     params = {"id": ",".join(code for code, _ in TENORS), "cosd": start}
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-        response = await client.get(FRED_URL, params=params)
-        response.raise_for_status()
+    response = await _get_client().get(FRED_URL, params=params)
+    response.raise_for_status()
     reader = csv.DictReader(io.StringIO(response.text))
     series: dict[str, list[dict]] = {code: [] for code, _ in TENORS}
     for row in reader:

@@ -78,6 +78,8 @@ async function handleFiles(fileList) {
   error.value = "";
   notice.value = "";
   warnings.value = [];
+  const notices = [];
+  const errors = [];
   let last = "";
   try {
     for (const file of files) {
@@ -87,14 +89,17 @@ async function handleFiles(fileList) {
           ? await importBillsExcel(file)
           : await uploadBill(file);
         last = isExcel ? result.months.at(-1) || last : result.data.month;
-        if (isExcel) notice.value = `${file.name}：${result.message}`;
+        if (isExcel || files.length > 1)
+          notices.push(`${file.name}：${result.message}`);
         warnings.value.push(
           ...result.warnings.map((text) => `${file.name}：${text}`),
         );
       } catch (err) {
-        error.value = `${file.name}：${err.message}`;
+        errors.push(`${file.name}：${err.message}`);
       }
     }
+    notice.value = notices.join("；");
+    error.value = errors.join("；");
   } finally {
     uploading.value = false;
     await loadBills(last);

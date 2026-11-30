@@ -1,9 +1,12 @@
 from fastapi import APIRouter, HTTPException
 from datetime import datetime
+import logging
 import httpx
 from app.fear_greed import get_fear_greed_index
 from app.tasks import get_latest_nas100_data
 from app.models import DataResponse
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/data",
@@ -25,18 +28,14 @@ async def get_nas100():
                 data=data,
                 timestamp=datetime.now()
             )
-        else:
-            return DataResponse(
-                status="error",
-                message="无法获取数据",
-                timestamp=datetime.now()
-            )
-    except Exception as e:
-        return DataResponse(
-            status="error",
-            message=str(e),
-            timestamp=datetime.now()
-        )
+        raise HTTPException(status_code=502, detail="无法获取指数数据")
+    except HTTPException:
+        raise
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("获取 NAS100 数据发生未预期异常")
+        raise HTTPException(status_code=500, detail="指数服务内部异常，请稍后重试") from exc
 
 
 @router.get("/status")

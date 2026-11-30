@@ -2,11 +2,12 @@ import asyncio
 from datetime import datetime
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 
 from app.bill_excel import BillImportError, build_workbook, parse_workbook
 from app.bill_ocr import BillParseError, parse_bill
 from app.database import delete_bill, load_bill_days, load_bills, save_bill, save_bill_days
+from app.security import get_current_user
 
 router = APIRouter(prefix="/api/bills", tags=["bills"])
 
@@ -16,9 +17,9 @@ XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 @router.get("")
-async def get_bills():
-    """获取已保存的全部月度账单（按月份倒序）"""
-    data = await load_bills()
+async def get_bills(username: str = Depends(get_current_user)):
+    """获取当前用户已保存的全部月度账单（按月份倒序）"""
+    data = await load_bills(username)
     return {
         "status": "success",
         "total": len(data),
@@ -28,8 +29,11 @@ async def get_bills():
 
 
 @router.post("/upload")
-async def upload_bill(file: UploadFile = File(...)):
-    """上传账单报告截图，OCR 解析后按月份覆盖保存"""
+async def upload_bill(
+    file: UploadFile = File(...),
+    username: str = Depends(get_current_user),
+):
+    """上传账单报告截图，OCR 解析后按当前用户与月份覆盖保存"""
     if not (file.content_type or "").startswith("image/"):
         raise HTTPException(status_code=400, detail="请上传图片文件")
     content = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -39,7 +43,7 @@ async def upload_bill(file: UploadFile = File(...)):
         data, warnings = await asyncio.to_thread(parse_bill, content)
     except BillParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    await save_bill(data["month"], data, (file.filename or "")[:255] or None)
+    await save_bill(username, data["month"], data, (file.filename or "")[:255] or None)
     return {
         "status": "success",
         "message": f"已解析并保存 {data['month']} 账单",
@@ -50,9 +54,9 @@ async def upload_bill(file: UploadFile = File(...)):
 
 
 @router.get("/daily")
-async def get_bill_days():
-    """获取每日收支（按日期升序）"""
-    data = await load_bill_days()
+async def get_bill_days(username: str = Depends(get_current_user)):
+    """获取当前用户每日收支（按日期升序）"""
+    data = await load_bill_days(username)
     return {
         "status": "success",
         "total": len(data),
@@ -62,10 +66,10 @@ async def get_bill_days():
 
 
 @router.get("/export")
-async def export_bills():
-    """导出全部账单（含每日明细）为 Excel"""
-    bills = await load_bills()
-    days = await load_bill_days()
+async def export_bills(username: str = Depends(get_current_user)):
+    """导出当前用户全部账单（含每日明细）为 Excel"""
+    bills = await load_bills(username)
+    days = await load_bill_days(username)
     content = await asyncio.to_thread(build_workbook, bills, days)
     filename = quote(f"账单记录_{datetime.now():%Y%m%d}.xlsx")
     return Response(
@@ -76,8 +80,11 @@ async def export_bills():
 
 
 @router.post("/import")
-async def import_bills(file: UploadFile = File(...)):
-    """导入 Excel：按月份覆盖【月度汇总】，按日期覆盖【每日明细】"""
+async def import_bills(
+    file: UploadFile = File(...),
+    username: str = Depends(get_current_user),
+):
+    """导入 Excel：按当前用户覆盖【月度汇总】与【每日明细】"""
     content = await file.read(MAX_EXCEL_BYTES + 1)
     if len(content) > MAX_EXCEL_BYTES:
         raise HTTPException(status_code=413, detail="Excel 文件不能超过 5MB")
@@ -89,8 +96,8 @@ async def import_bills(file: UploadFile = File(...)):
         raise HTTPException(status_code=422, detail=str(exc))
     source = (file.filename or "")[:255] or None
     for bill in bills:
-        await save_bill(bill["month"], bill["data"], source)
-    await save_bill_days(days)
+        await save_bill(username, bill["month"], bill["data"], source)
+    await save_bill_days(username, days)
     months = [bill["month"] for bill in bills]
     return {
         "status": "success",
@@ -103,9 +110,12 @@ async def import_bills(file: UploadFile = File(...)):
 
 
 @router.delete("/{month}")
-async def remove_bill(month: str):
-    if len(month) != 7 or month[4] != "-":
+async def remove_bill(
+    month: str,
+    username: str = Depends(get_current_user),
+):
+    if not (len(month) == 7 and month[4] == "-" and month[:4].isdigit() and month[5:].isdigit()):
         raise HTTPException(status_code=400, detail="月份格式应为 YYYY-MM")
-    if not await delete_bill(month):
+    if not await delete_bill(username, month):
         raise HTTPException(status_code=404, detail="账单不存在")
     return {"status": "success", "message": f"已删除 {month} 账单"}

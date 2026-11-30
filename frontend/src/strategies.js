@@ -164,6 +164,36 @@ const statSharpe = (value) => ({
   value: Number.isFinite(value) ? value.toFixed(2) : "—",
   className: Number.isFinite(value) ? tone(value) : "",
 });
+const statPayoff = (value) => ({
+  label: "盈亏比",
+  value: Number.isFinite(value) ? value.toFixed(2) : "—",
+  className: Number.isFinite(value)
+    ? value >= 1
+      ? "positive"
+      : "negative"
+    : "",
+});
+
+// 盈亏比：已平仓盈利交易平均涨幅 / 亏损交易平均跌幅；缺少盈利或亏损样本时不计算
+export function payoffRatio(returns) {
+  let winSum = 0;
+  let winCount = 0;
+  let lossSum = 0;
+  let lossCount = 0;
+  for (const value of returns || []) {
+    if (!Number.isFinite(value)) continue;
+    if (value > 0) {
+      winSum += value;
+      winCount++;
+    } else if (value < 0) {
+      lossSum += -value;
+      lossCount++;
+    }
+  }
+  if (!winCount || !lossCount) return null;
+  const avgLoss = lossSum / lossCount;
+  return avgLoss > 0 ? winSum / winCount / avgLoss : null;
+}
 
 // 资金加权年化收益（XIRR）：flows 按日期升序，投入为负、取回与期末市值为正
 export function xirr(flows) {
@@ -423,9 +453,11 @@ function timingCard(ctx, { name, tag, group, result }) {
     result.curve,
   );
   const { trades, open } = result;
-  const wins = trades.filter(
-    (trade) => trade.exit.price > trade.entry.price,
-  ).length;
+  const tradeReturns = trades.map(
+    (trade) => trade.exit.price / trade.entry.price - 1,
+  );
+  const wins = tradeReturns.filter((value) => value > 0).length;
+  const ratio = payoffRatio(tradeReturns);
   const all = open ? [...trades, { entry: open, exit: null }] : trades;
   return {
     name,
@@ -434,6 +466,7 @@ function timingCard(ctx, { name, tag, group, result }) {
     return: ret,
     annualized,
     profit: result.equity - CAPITAL,
+    payoffRatio: ratio,
     buys: result.buys,
     sells: result.sells,
     latest: open
@@ -452,6 +485,7 @@ function timingCard(ctx, { name, tag, group, result }) {
       statDrawdown(result.maxDrawdown),
       statSharpe(sharpe),
       statTrades(trades.length, wins),
+      statPayoff(ratio),
     ],
     rows: all
       .slice(-6)
@@ -641,6 +675,7 @@ function pairCard(ctx) {
   const all = side
     ? [...trades, { entry, side, exit: null, ret: equity / opened - 1 }]
     : trades;
+  const ratio = payoffRatio(trades.map((trade) => trade.ret));
   return {
     name: "配对交易·统计套利",
     tag: `与${label}配对 · 60日价比Z值≤-2做多价差、≥2做空价差，回到均值平仓 · 资金1万元`,
@@ -648,6 +683,7 @@ function pairCard(ctx) {
     return: ret,
     annualized,
     profit: equity - CAPITAL,
+    payoffRatio: ratio,
     buys,
     sells,
     latest: side
@@ -666,6 +702,7 @@ function pairCard(ctx) {
       statDrawdown(maxDrawdown),
       statSharpe(sharpe),
       statTrades(trades.length, trades.filter((trade) => trade.ret > 0).length),
+      statPayoff(ratio),
     ],
     rows: all
       .slice(-6)
@@ -815,6 +852,11 @@ function rotationCard(ctx, { name, tag, group, result }) {
     result.equity,
     result.curve,
   );
+  const ratio = payoffRatio(
+    result.segments
+      .filter((segment) => segment.asset && segment.end !== null)
+      .map(segmentReturn),
+  );
   return {
     name,
     tag,
@@ -822,6 +864,7 @@ function rotationCard(ctx, { name, tag, group, result }) {
     return: ret,
     annualized,
     profit: result.equity - CAPITAL,
+    payoffRatio: ratio,
     buys: own.map((segment) => ({
       date: dates[segment.start],
       price: series[segment.start].close,
@@ -849,6 +892,7 @@ function rotationCard(ctx, { name, tag, group, result }) {
         label: "切换次数",
         value: `${Math.max(result.segments.length - 1, 0)} 次`,
       },
+      statPayoff(ratio),
     ],
     rows: result.segments
       .slice(-6)
@@ -1654,94 +1698,67 @@ function priceChangeGradient90Card(ctx) {
   return strategyFunc(ctx);
 }
 
-// 周线分层梯度定投：基于价格与MA20/60/120的关系分层投入
+// 周线分层梯度定投：按每周收盘价与周线 MA20/60/120 的关系分档定投
 function weeklyLayeredGradientCard(ctx) {
-  const { series, start, dates, closes } = ctx;
-  const ma20 = sma(closes, 20);
-  const ma60 = sma(closes, 60);
-  const ma120 = sma(closes, 120);
+  const { start, dates, closes } = ctx;
+  const { weeklyDates, weeklyCloses } = weeklyCloseSeries(dates, closes);
+  const startWeekIndex = weeklyDates.findIndex((date) => date >= dates[start]);
+  if (startWeekIndex < 0 || weeklyCloses.length - startWeekIndex < 1)
+    return null;
+
+  const averages = [20, 60, 120].map((period) => sma(weeklyCloses, period));
+  const tiers = [
+    { amount: 100, level: "基础" },
+    { amount: 110, level: "轻度底部" },
+    { amount: 120, level: "中等底部" },
+    { amount: 130, level: "深度底部" },
+  ];
 
   let invested = 0;
   let shares = 0;
-  const dayRows = [];
+  const weekRows = [];
   const flows = [];
   const buys = [];
 
-  for (let i = start; i < series.length; i++) {
-    const currClose = closes[i];
-    let amount = 100; // 默认基础金额
-    let level = "基础";
-
-    // 根据价格与均线的关系确定投入金额
-    if (ma20[i] !== null && currClose < ma20[i]) {
-      // 价格低于MA20
-      amount = 130;
-      level = "深度底部";
-    } else if (ma120[i] !== null && currClose < ma120[i]) {
-      // 价格在MA120以下（但可能在MA20以上）
-      if (ma60[i] !== null && currClose < ma60[i]) {
-        // 价格在MA60以下
-        amount = 130;
-        level = "深度底部";
-      } else if (ma60[i] !== null && currClose < ma120[i]) {
-        // 价格在MA60和MA120之间
-        amount = 120;
-        level = "中等底部";
-      } else {
-        // 价格在MA120以下（但在MA60以上）
-        amount = 120;
-        level = "中等底部";
-      }
-    } else if (
-      ma60[i] !== null &&
-      currClose < ma60[i] &&
-      (ma20[i] === null || currClose >= ma20[i])
-    ) {
-      // 价格在MA20和MA60之间
-      amount = 110;
-      level = "轻度底部";
-    } else if (ma120[i] !== null && currClose < ma120[i]) {
-      // 价格在MA60和MA120之间
-      amount = 120;
-      level = "中等底部";
-    } else if (ma20[i] !== null && currClose >= ma20[i]) {
-      // 价格在MA20以上
-      amount = 100;
-      level = "基础";
-    }
+  for (let i = startWeekIndex; i < weeklyCloses.length; i++) {
+    const currClose = weeklyCloses[i];
+    let tierIndex = averages.findIndex(
+      (average) => average[i] === null || currClose >= average[i],
+    );
+    if (tierIndex < 0) tierIndex = tiers.length - 1;
+    const { amount, level } = tiers[tierIndex];
 
     invested += amount;
     shares += (amount * (1 - FEE_RATE)) / currClose;
-    buys.push({ date: dates[i], price: currClose, amount });
-    dayRows.push({
-      date: dates[i],
+    buys.push({ date: weeklyDates[i], price: currClose, amount });
+    weekRows.push({
+      date: weeklyDates[i],
       amount,
       close: currClose,
       level,
     });
-    flows.push({ date: dates[i], amount: -amount });
+    flows.push({ date: weeklyDates[i], amount: -amount });
   }
 
   const lastClose = closes.at(-1);
   const value = shares * lastClose;
   const ret = invested ? value / invested - 1 : null;
   const profit = invested ? value - invested : null;
-  const buyHold = lastClose / closes[start] - 1;
+  const buyHold = lastClose / weeklyCloses[startWeekIndex] - 1;
   const annualized = annualize([
     ...flows,
     { date: dates.at(-1), amount: value },
   ]);
-  const days = dayRows.length;
+  const weeks = weekRows.length;
 
-  // 统计定投金额分布
-  const amounts = dayRows.map((row) => row.amount);
+  const amounts = weekRows.map((row) => row.amount);
   const minAmount = Math.min(...amounts);
   const maxAmount = Math.max(...amounts);
-  const avgAmount = invested / days;
+  const avgAmount = invested / weeks;
 
   return {
     name: "我的策略·周线分层梯度定投",
-    tag: "MA20以上100 / 20-60投110 / 60-120投120 / 低于120投130",
+    tag: "周线MA20上100 / 20~60投110 / 60~120投120 / MA120下投130",
     group: "定投类",
     return: ret,
     annualized,
@@ -1749,28 +1766,27 @@ function weeklyLayeredGradientCard(ctx) {
     buys,
     latest: {
       type: "buy",
-      text: `当前定投 ${amounts[amounts.length - 1]} 元 · 共 ${invested.toLocaleString("en-US")} 元`,
+      text: `本周定投 ${amounts.at(-1)} 元 · 共 ${weeks} 周 ${invested.toLocaleString("en-US")} 元`,
     },
     stats: [
       statReturn(ret, "定投收益"),
       statAnnual(annualized),
       statProfit(profit),
       { label: "定投起持有", value: pct(buyHold), className: tone(buyHold) },
-      { label: "定投天数", value: `${days} 天` },
-      { label: "平均每日", value: `${avgAmount.toFixed(0)} 元` },
+      { label: "定投周数", value: `${weeks} 周` },
+      { label: "平均每周", value: `${avgAmount.toFixed(0)} 元` },
       { label: "定投范围", value: `${minAmount} ~ ${maxAmount} 元` },
     ],
-    rows: dayRows
+    rows: weekRows
       .slice(-6)
       .reverse()
       .map((row) => ({
         left: row.date,
-        center: `定投 ${row.amount} 元 (${row.level})`,
+        center: `周投 ${row.amount} 元 (${row.level})`,
         centerClass:
-          row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
-        right: row.amount,
-        rightClass:
-          row.amount > 110 ? "positive" : row.amount < 110 ? "negative" : "",
+          row.amount > 100 ? "positive" : "",
+        right: pct(lastClose / row.close - 1),
+        rightClass: tone(lastClose / row.close - 1),
       })),
   };
 }
@@ -2068,11 +2084,17 @@ function rsiDcaCard(ctx) {
 function weeklyBoostDcaCard(ctx) {
   const { weeklyDates, weeklyCloses } = weeklyCloseSeries(ctx.dates, ctx.closes);
   const ma = sma(weeklyCloses, 120);
-  const lastDate = new Date(`${weeklyDates.at(-1)}T00:00:00Z`);
+  const lastWeekDate = weeklyDates.at(-1);
+  const lastDate = new Date(`${lastWeekDate}T00:00:00Z`);
   // Without a subsequent week's bar, wait until the normal final session is over.
   const endDay = ctx.symbol.endsWith("-USD") ? 7 : 5;
   const weekday = lastDate.getUTCDay() || 7;
-  const lastConfirmed = weekday >= endDay && Date.now() >= lastDate.getTime() + 86400000;
+  const liveToday = ctx.now === null ? null : new Date(ctx.now).toISOString().slice(0, 10);
+  const lastConfirmed =
+    weekday >= endDay &&
+    (liveToday === null ||
+      lastWeekDate !== liveToday ||
+      ctx.now >= lastDate.getTime() + DAY_MS);
   const signals = new Set(weeklyDates.filter((date, i) =>
     (i < weeklyDates.length - 1 || lastConfirmed) && ma[i] != null && weeklyCloses[i] < ma[i]));
   return boostedDcaCard(ctx, "我的策略·周线MA120加码定投",
@@ -2368,6 +2390,7 @@ export function buildStrategies({
   symbol,
   label,
   reference,
+  now = Date.now(),
 }) {
   if (series.length < 60 || !backtestable(series)) return [];
   const start = series.findIndex((row) => row.date >= windowStart);
@@ -2388,6 +2411,7 @@ export function buildStrategies({
     symbol,
     label,
     reference,
+    now,
     lag91: lagIndex(dates, 91),
     lag365: lagIndex(dates, 365),
     buyHold: closes.at(-1) / closes[start] - 1,

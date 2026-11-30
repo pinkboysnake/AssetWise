@@ -35,12 +35,15 @@ class MemoryCache:
 
 
 class RedisCache:
-    """Redis 缓存，连接失败时回退到内存缓存"""
+    """Redis 缓存，连接失败时回退到内存缓存并定期尝试重连"""
+
+    RECONNECT_INTERVAL = 30.0
 
     def __init__(self, url):
         self._url = url
         self._client = None
         self._fallback = MemoryCache()
+        self._retry_at = 0.0
         self.available = False
 
     async def connect(self):
@@ -53,50 +56,74 @@ class RedisCache:
             )
             await self._client.ping()
             self.available = True
+            self._retry_at = 0.0
             logger.info("Redis 缓存已连接: %s", self._url)
         except Exception as exc:
+            if self._client:
+                try:
+                    await self._client.aclose()
+                except Exception:
+                    pass
             self._client = None
             self.available = False
+            self._retry_at = time.monotonic() + self.RECONNECT_INTERVAL
             logger.warning("Redis 连接失败(%s)，回退到内存缓存", exc)
 
+    async def _drop_client(self, exc, action: str):
+        logger.warning("Redis %s失败，回退内存缓存: %s", action, exc)
+        broken = self._client
+        self._client = None
+        self.available = False
+        self._retry_at = time.monotonic() + self.RECONNECT_INTERVAL
+        if broken:
+            try:
+                await broken.aclose()
+            except Exception:
+                pass
+
+    async def _ensure_client(self):
+        if self._client is None and self._retry_at > 0 and time.monotonic() >= self._retry_at:
+            await self.connect()
+        return self._client
+
     async def close(self):
+        self._retry_at = 0.0
         if self._client:
             try:
                 await self._client.aclose()
             except Exception:
                 pass
+            self._client = None
+            self.available = False
 
     async def get(self, key):
-        if self._client:
+        client = await self._ensure_client()
+        if client:
             try:
-                raw = await self._client.get(key)
+                raw = await client.get(key)
                 return json.loads(raw) if raw else None
             except Exception as exc:
-                logger.warning("Redis 读取失败，回退内存缓存: %s", exc)
-                self._client = None
-                self.available = False
+                await self._drop_client(exc, "读取")
         return await self._fallback.get(key)
 
     async def set(self, key, value, ttl):
-        if self._client:
+        client = await self._ensure_client()
+        if client:
             try:
-                await self._client.set(key, json.dumps(value), ex=ttl)
+                await client.set(key, json.dumps(value), ex=ttl)
                 return
             except Exception as exc:
-                logger.warning("Redis 写入失败，回退内存缓存: %s", exc)
-                self._client = None
-                self.available = False
+                await self._drop_client(exc, "写入")
         await self._fallback.set(key, value, ttl)
 
     async def delete(self, key):
-        if self._client:
+        client = await self._ensure_client()
+        if client:
             try:
-                await self._client.delete(key)
+                await client.delete(key)
                 return
             except Exception as exc:
-                logger.warning("Redis 删除失败，回退内存缓存: %s", exc)
-                self._client = None
-                self.available = False
+                await self._drop_client(exc, "删除")
         await self._fallback.delete(key)
 
 

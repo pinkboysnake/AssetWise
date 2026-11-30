@@ -173,9 +173,28 @@ const indicatorMenu = ref(null);
 const indicatorOpen = ref(false);
 const sidebar = ref(true);
 const search = ref("");
-const savedFavorites = JSON.parse(
-  localStorage.getItem("assetwise.favorites") || "null",
-);
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function readJsonStorage(key, fallback) {
+  const raw = readStorage(key);
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+const savedFavorites = readJsonStorage("assetwise.favorites", null);
 const favorites = ref(
   Array.isArray(savedFavorites) && savedFavorites.length
     ? savedFavorites
@@ -183,37 +202,37 @@ const favorites = ref(
 );
 watch(
   favorites,
-  (value) => localStorage.setItem("assetwise.favorites", JSON.stringify(value)),
+  (value) => writeStorage("assetwise.favorites", JSON.stringify(value)),
   { deep: true },
 );
 // 一次性补入标普500，之后用户可自行移除
-if (!localStorage.getItem("assetwise.favorites.gspc")) {
-  localStorage.setItem("assetwise.favorites.gspc", "1");
+if (!readStorage("assetwise.favorites.gspc")) {
+  writeStorage("assetwise.favorites.gspc", "1");
   if (!favorites.value.includes("^GSPC")) favorites.value.push("^GSPC");
 }
 // 一次性补入美债收益率
-if (!localStorage.getItem("assetwise.favorites.treasury")) {
-  localStorage.setItem("assetwise.favorites.treasury", "1");
+if (!readStorage("assetwise.favorites.treasury")) {
+  writeStorage("assetwise.favorites.treasury", "1");
   for (const code of ["^IRX", "^FVX", "^TNX", "^TYX"])
     if (!favorites.value.includes(code)) favorites.value.push(code);
 }
-if (!localStorage.getItem("assetwise.favorites.rwusd")) {
-  localStorage.setItem("assetwise.favorites.rwusd", "1");
+if (!readStorage("assetwise.favorites.rwusd")) {
+  writeStorage("assetwise.favorites.rwusd", "1");
   if (!favorites.value.includes("RWUSD-USD")) favorites.value.push("RWUSD-USD");
 }
-if (!localStorage.getItem("assetwise.favorites.asia-uk")) {
-  localStorage.setItem("assetwise.favorites.asia-uk", "1");
+if (!readStorage("assetwise.favorites.asia-uk")) {
+  writeStorage("assetwise.favorites.asia-uk", "1");
   for (const code of ["^FTSE", "^N225", "^KS11"])
     if (!favorites.value.includes(code)) favorites.value.push(code);
 }
 const symbols = ref(["^NDX"]);
+const loadedCustomSymbols = readJsonStorage("assetwise.symbols.custom", []);
 const customSymbols = ref(
-  JSON.parse(localStorage.getItem("assetwise.symbols.custom") || "[]"),
+  Array.isArray(loadedCustomSymbols) ? loadedCustomSymbols : [],
 );
 watch(
   customSymbols,
-  (value) =>
-    localStorage.setItem("assetwise.symbols.custom", JSON.stringify(value)),
+  (value) => writeStorage("assetwise.symbols.custom", JSON.stringify(value)),
   { deep: true },
 );
 const allSymbols = computed(() => [
@@ -246,15 +265,15 @@ const chartRef = ref(null);
 const workspace = ref(null);
 const searchInput = ref(null);
 const detailsHeight = ref(
-  Number(localStorage.getItem("assetwise.detailsHeight")) || 0,
+  Number(readStorage("assetwise.detailsHeight")) || 0,
 );
 let detailsDrag = null;
 const summaryHeight = ref(
-  Number(localStorage.getItem("assetwise.summaryHeight")) || 0,
+  Number(readStorage("assetwise.summaryHeight")) || 0,
 );
 let summaryDrag = null;
 const strategySummaryHeight = ref(
-  Number(localStorage.getItem("assetwise.strategySummaryHeight")) || 0,
+  Number(readStorage("assetwise.strategySummaryHeight")) || 0,
 );
 let strategySummaryDrag = null;
 function summaryResizeLimit(panel) {
@@ -363,7 +382,7 @@ function keyStrategySummaryResize(event) {
   );
 }
 const sidebarWidth = ref(
-  Number(localStorage.getItem("assetwise.sidebarWidth")) || 0,
+  Number(readStorage("assetwise.sidebarWidth")) || 0,
 );
 let sidebarDrag = null;
 function sidebarResizeLimit(sidebarElement) {

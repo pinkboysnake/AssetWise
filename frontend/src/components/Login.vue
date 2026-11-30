@@ -59,8 +59,8 @@ function validate() {
     return false;
   }
   if (mode.value === "register") {
-    if (password.value.length < 6) {
-      error.value = "密码长度至少 6 位";
+    if (password.value.length < 8) {
+      error.value = "密码长度至少 8 位";
       return false;
     }
     if (password.value !== confirmPassword.value) {
@@ -170,8 +170,10 @@ onMounted(() => {
             <input
               v-model="password"
               type="password"
-              :placeholder="mode === 'register' ? '至少 6 位' : '请输入密码'"
-              autocomplete="current-password"
+              :placeholder="mode === 'register' ? '至少 8 位' : '请输入密码'"
+              :autocomplete="
+                mode === 'register' ? 'new-password' : 'current-password'
+              "
               @keyup.enter="submit"
             />
           </div>

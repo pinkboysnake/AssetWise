@@ -1,8 +1,14 @@
-from fastapi import APIRouter, Depends, Query, Response
+import logging
 from datetime import datetime
-from app.tasks import get_correlation_history, get_quotes_batch, get_stock_snapshot
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+
 from app.config import settings
-from app.models import StocksResponse, DataResponse
+from app.models import DataResponse
+from app.tasks import get_correlation_history, get_quotes_batch, get_stock_snapshot
+
+logger = logging.getLogger(__name__)
+
 
 async def disable_market_cache(response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -91,12 +97,13 @@ async def get_stock(
                 message=f"无法获取 {symbol} 数据",
                 timestamp=datetime.now()
             )
-    except Exception as e:
-        return DataResponse(
-            status="error",
-            message=str(e),
-            timestamp=datetime.now()
-        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("获取股票行情发生未预期异常: %s", symbol)
+        raise HTTPException(status_code=500, detail="行情服务内部异常，请稍后重试") from exc
 
 
 @router.post("/fetch")
@@ -108,9 +115,6 @@ async def fetch_stocks():
         from app.tasks import fetch_nas100_data_task
         result = await fetch_nas100_data_task()
         return result
-    except Exception as e:
-        return {
-            "status": "error",
-            "message": str(e),
-            "timestamp": datetime.now().isoformat()
-        }
+    except Exception as exc:
+        logger.exception("手动触发行情抓取失败")
+        raise HTTPException(status_code=500, detail="触发行情更新失败，请稍后重试") from exc

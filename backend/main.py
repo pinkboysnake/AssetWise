@@ -20,8 +20,11 @@ async def lifespan(app: FastAPI):
     logger.info("应用启动，初始化任务调度器...")
 
     from app.cache import cache
+    from app.config import settings
     from app.database import backup_to_sqlite, init_db, close_db, ensure_default_user
+    from app.fear_greed import close_http as close_fear_greed_http
     from app.tasks import init_http, close_http
+    from app.treasury import close_http as close_treasury_http
 
     await init_db()
     await cache.connect()
@@ -66,6 +69,8 @@ async def lifespan(app: FastAPI):
     logger.info("应用关闭，停止任务调度器...")
     scheduler.shutdown()
     await close_http()
+    await close_treasury_http()
+    await close_fear_greed_http()
     await cache.close()
     await close_db()
 
@@ -78,10 +83,26 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+from app.config import settings as _settings
+
+_cors_origins = list(
+    dict.fromkeys(
+        filter(
+            None,
+            [
+                _settings.frontend_url,
+                "http://localhost:5173",
+                "http://localhost:3000",
+                "http://127.0.0.1:5173",
+            ],
+        )
+    )
+)
+
 # 配置CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -130,5 +151,5 @@ if __name__ == "__main__":
         "main:app",
         host=settings.api_host,
         port=settings.api_port,
-        reload=True
+        reload=settings.debug
     )

@@ -5,7 +5,7 @@ from typing import Optional
 class Settings(BaseSettings):
     # 应用配置
     app_name: str = "AssetWise"
-    debug: bool = True
+    debug: bool = False
     
     # 数据库配置 (支持 MySQL: mysql+aiomysql://user:pass@host:3306/db)
     database_url: str = "sqlite+aiosqlite:///./AssetWise.db"

@@ -10,14 +10,28 @@ backend/
 │   ├── __init__.py
 │   ├── config.py           # 配置文件
 │   ├── models.py           # Pydantic模型定义
-│   ├── tasks.py            # 异步任务和数据获取
-│   ├── routers/
-│   │   ├── __init__.py
-│   │   ├── data.py         # 数据接口路由
-│   │   └── stocks.py       # 股票接口路由
-│   └── main.py             # FastAPI应用入口
+│   ├── database.py         # 异步数据库与平滑迁移
+│   ├── cache.py            # Redis 缓存（自动回退内存与重连）
+│   ├── security.py         # 密码哈希与 JWT 认证
+│   ├── tasks.py            # 异步行情抓取、校验与缓存
+│   ├── treasury.py         # FRED 美债收益率抓取
+│   ├── fear_greed.py       # 贪婪恐慌指数抓取
+│   ├── bill_ocr.py         # 账单截图 OCR 解析
+│   ├── bill_excel.py       # 账单 Excel 导入导出
+│   └── routers/
+│       ├── __init__.py
+│       ├── auth.py         # 认证与频控路由
+│       ├── data.py         # 指数与情绪数据路由
+│       ├── stocks.py       # 股票与相关系数路由
+│       ├── strategies.py   # 策略存档路由（按用户隔离）
+│       ├── bills.py        # 账单管理路由（按用户隔离）
+│       └── treasury.py     # 美债收益率路由
 ├── venv/                   # Python虚拟环境
-├── main.py                 # 应用启动文件
+├── main.py                 # FastAPI 应用入口
+├── schema.sql              # MySQL 建表脚本
+├── migrate_to_mysql.py     # SQLite -> MySQL 数据迁移脚本
+├── backup_db.py            # MySQL -> SQLite 备份脚本
+├── set_password.py         # 命令行账号创建/改密工具
 ├── requirements.txt        # 项目依赖
 └── .env                    # 环境变量（需自行创建）
 ```
@@ -57,7 +71,7 @@ pip install -r requirements.txt
 ### 5. 运行服务器
 
 ```bash
-python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 或者直接运行：
@@ -86,14 +100,15 @@ python main.py
 
 - `GET /api/stocks/list` - 获取NAS100成份股列表
 - `GET /api/stocks/quotes` - 批量获取多只股票最新行情
-- `GET /api/stocks/correlations` - 批量获取7类资产的相关性历史快照，仅返回20年窗口所需的日期与收盘价（含窗口前参考日），缓存5分钟，并发查询共享取数；失败资产单独返回错误，部分失败结果不缓存
+- `GET /api/stocks/correlations` - 批量获取12个资产的相关性历史快照，仅返回20年窗口所需的日期与收盘价（含窗口前参考日），缓存5分钟，并发查询共享取数；失败资产单独返回错误，部分失败结果不缓存
 - `GET /api/stocks/{symbol}` - 获取指定股票的历史数据
 - `POST /api/stocks/fetch` - 手动触发数据获取
 
-### 持仓接口
+### 策略与账单接口（按登录用户隔离）
 
-- `GET /api/holdings` - 获取已保存的持仓数据
-- `PUT /api/holdings` - 保存持仓数据（覆盖式，跨设备可用）
+- `GET /api/strategies` / `PUT /api/strategies` - 读取 / 保存当前用户的交易策略（单次最多 200 个）
+- `GET /api/bills` / `GET /api/bills/daily` - 获取当前用户的月度账单与每日收支明细
+- `POST /api/bills/upload` / `POST /api/bills/import` / `GET /api/bills/export` / `DELETE /api/bills/{month}` - 账单 OCR 上传、Excel 导入导出及按月删除（自动清理当月每日明细）
 
 ## 定时任务
 
@@ -128,25 +143,9 @@ NAS100_SYMBOL="^NDX"
 
 ## 依赖库说明
 
-- **fastapi**: Web框架
-- **uvicorn**: ASGI服务器
-- **pydantic**: 数据验证
-- **yfinance**: 获取股票数据
+- **fastapi / uvicorn / pydantic**: Web 框架与参数校验
+- **httpx**: 异步 HTTP 客户端（Yahoo Finance / FRED / CNN / Alternative.me）
 - **apscheduler**: 定时任务调度
-- **sqlalchemy**: ORM（可选，用于数据持久化）
-
-## 开发笔记
-
-- 使用 yfinance 库获取实时股票数据
-- 支持异步编程
-- CORS已配置，允许来自前端的跨域请求
-- 定时任务使用 APScheduler
-
-## 需要实现的功能
-
-- [ ] 数据库集成（SQLite/PostgreSQL）
-- [ ] 数据持久化
-- [ ] 用户认证（可选）
-- [ ] 数据缓存
-- [ ] 错误日志记录
-- [ ] 性能监控
+- **sqlalchemy / aiosqlite / aiomysql**: 异步 ORM（SQLite / MySQL）
+- **redis**: 分布式缓存（自动回退内存缓存并支持断线自动重连）
+- **rapidocr-onnxruntime / openpyxl**: 账单截图离线 OCR 与 Excel 导入导出

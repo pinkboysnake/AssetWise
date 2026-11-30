@@ -582,9 +582,10 @@ async def _fetch_spark(symbols: list[str], period: str) -> dict[str, tuple[list[
         zone = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
         today = datetime.now(zone).date().isoformat()
         closes = data["indicators"]["quote"][0].get("close") or []
+        floor = -math.inf if symbol in YIELD_INDICES else 0
         rows = {}
         for timestamp, close in zip(data.get("timestamp") or [], closes):
-            if timestamp is None or close is None or not math.isfinite(close) or close <= 0:
+            if timestamp is None or close is None or not math.isfinite(close) or close <= floor:
                 continue
             date = datetime.fromtimestamp(timestamp, zone).date().isoformat()
             if date <= today:

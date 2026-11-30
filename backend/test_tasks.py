@@ -732,6 +732,174 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 30)
         self.assertLess(rows[0]["close"], 0)
 
+    async def test_spark_retains_zero_and_negative_treasury_yields(self):
+        ts1 = int(datetime(2020, 3, 25, 14, 30, tzinfo=timezone.utc).timestamp())
+        ts2 = int(datetime(2020, 3, 26, 14, 30, tzinfo=timezone.utc).timestamp())
+        payload = {
+            "spark": {
+                "result": [
+                    {
+                        "symbol": "^IRX",
+                        "response": [{
+                            "meta": {"exchangeTimezoneName": "America/New_York", "dataGranularity": "1d"},
+                            "timestamp": [ts1, ts2],
+                            "indicators": {"quote": [{"close": [0.0, -0.05]}]},
+                        }],
+                    },
+                    {
+                        "symbol": "AAPL",
+                        "response": [{
+                            "meta": {"exchangeTimezoneName": "America/New_York", "dataGranularity": "1d"},
+                            "timestamp": [ts1, ts2],
+                            "indicators": {"quote": [{"close": [0.0, 150.0]}]},
+                        }],
+                    },
+                ],
+            },
+        }
+        async with yahoo_response(payload):
+            result = await tasks._fetch_spark(["^IRX", "AAPL"], "5d")
+        self.assertEqual([row["close"] for row in result["^IRX"][0]], [0.0, -0.05])
+        self.assertEqual([row["close"] for row in result["AAPL"][0]], [150.0])
+
+    async def test_redis_cache_reconnects_after_cooldown(self):
+        broken = AsyncMock()
+        broken.get.side_effect = RuntimeError("connection lost")
+        healthy = AsyncMock()
+        healthy.get.return_value = '"recovered"'
+        with patch("redis.asyncio.from_url", side_effect=[broken, healthy]) as factory:
+            store = RedisCache("redis://localhost:6380")
+            await store.connect()
+            self.assertTrue(store.available)
+            self.assertIsNone(await store.get("k"))
+            self.assertFalse(store.available)
+            store._retry_at = 0.001
+            self.assertEqual(await store.get("k"), "recovered")
+            self.assertTrue(store.available)
+            self.assertEqual(factory.call_count, 2)
+
+    async def test_legacy_sqlite_migration_and_user_isolation(self):
+        import sqlite3
+        import tempfile
+        import os
+        from app import database
+
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            conn = sqlite3.connect(path)
+            conn.executescript(
+                """
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username VARCHAR(64) NOT NULL UNIQUE,
+                    password_hash VARCHAR(255) NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO users (username, password_hash) VALUES ('alice', 's$h');
+                CREATE TABLE bills (
+                    month VARCHAR(7) PRIMARY KEY,
+                    data JSON NOT NULL,
+                    source_name VARCHAR(255),
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO bills (month, data, source_name) VALUES ('2026-09', '{"expense": 100}', 'old.png');
+                CREATE TABLE bill_days (
+                    day VARCHAR(10) PRIMARY KEY,
+                    expense NUMERIC(24,10) NOT NULL,
+                    income NUMERIC(24,10) NOT NULL
+                );
+                INSERT INTO bill_days (day, expense, income) VALUES ('2026-09-01', 20, 0);
+                CREATE TABLE strategies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol VARCHAR(16) NOT NULL,
+                    period VARCHAR(8) NOT NULL,
+                    name VARCHAR(64) NOT NULL,
+                    description VARCHAR(255),
+                    total_return NUMERIC(24,10),
+                    profit NUMERIC(24,10),
+                    latest_type VARCHAR(16),
+                    latest_text VARCHAR(255),
+                    buys JSON NOT NULL,
+                    sells JSON NOT NULL,
+                    stats JSON NOT NULL,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT uk_strategy UNIQUE (symbol, period, name)
+                );
+                INSERT INTO strategies (symbol, period, name, buys, sells, stats)
+                VALUES ('^NDX', '1y', 'S1', '[]', '[]', '[]');
+                """
+            )
+            conn.close()
+
+            url = f"sqlite+aiosqlite:///{path}"
+            prev_engine, prev_session, prev_dialect = database.engine, database.Session, database.dialect
+            with patch.object(database.settings, "database_url", url), \
+                    patch.object(database.settings, "mysql_url", ""):
+                await database.init_db()
+                try:
+                    # 存量数据归属首个用户 alice，对 bob 不可见
+                    self.assertEqual(len(await database.load_bills("alice")), 1)
+                    self.assertEqual(await database.load_bills("bob"), [])
+                    self.assertEqual(len(await database.load_strategies("alice", "^NDX", "1y")), 1)
+                    self.assertEqual(await database.load_strategies("bob", "^NDX", "1y"), [])
+
+                    # bob 保存同名月份和 >50 个策略互不干扰
+                    await database.save_bill("bob", "2026-09", {"expense": 999}, "bob.png")
+                    await database.save_bill_days("bob", [{"day": "2026-09-01", "expense": 50, "income": 0}])
+                    many = [{"name": f"Strat-{i}", "buys": [], "sells": [], "stats": []} for i in range(60)]
+                    await database.save_strategies("bob", "^NDX", "1y", many)
+                    self.assertEqual((await database.load_bills("alice"))[0]["data"]["expense"], 100)
+                    self.assertEqual((await database.load_bills("bob"))[0]["data"]["expense"], 999)
+                    self.assertEqual(len(await database.load_strategies("bob", "^NDX", "1y")), 60)
+
+                    # 删除月度账单同步清理当月每日明细，不影响其他用户
+                    await database.delete_bill("bob", "2026-09")
+                    self.assertEqual(await database.load_bill_days("bob"), [])
+                    self.assertEqual(len(await database.load_bill_days("alice")), 1)
+                finally:
+                    await database.close_db()
+                    database.engine, database.Session, database.dialect = prev_engine, prev_session, prev_dialect
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    async def test_auth_enforces_password_length_and_rate_limit(self):
+        from main import app
+        from app.routers import auth as auth_router
+
+        auth_router._rate_buckets.clear()
+        memory = MemoryCache()
+        await memory.set("captcha:cid1", "ABCD", 300)
+        with patch.object(auth_router, "cache", memory), \
+                patch.object(auth_router.settings, "allow_register", True):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                short_resp = await client.post("/api/auth/register", json={
+                    "username": "newuser1",
+                    "password": "123456",  # 6 位不足 8 位
+                    "captcha_id": "cid1",
+                    "captcha_code": "ABCD",
+                })
+                self.assertEqual(short_resp.status_code, 400)
+                self.assertIn("8 位", short_resp.json()["detail"])
+
+                for _ in range(auth_router.AUTH_LIMIT_PER_MIN):
+                    await client.post("/api/auth/login", json={
+                        "username": "nobody",
+                        "password": "wrongpassword",
+                        "captcha_id": "expired",
+                        "captcha_code": "XXXX",
+                    })
+                limited = await client.post("/api/auth/login", json={
+                    "username": "nobody",
+                    "password": "wrongpassword",
+                    "captcha_id": "expired",
+                    "captcha_code": "XXXX",
+                })
+                self.assertEqual(limited.status_code, 429)
+        auth_router._rate_buckets.clear()
+
     def test_symbol_validation(self):
         for symbol in ("^NDX", "^HSI", "AAPL", "600519.SS", "BTC-USD", "GBPUSD=X", "CL=F", "PEPE24478-USD"):
             self.assertTrue(_valid_symbol(symbol), symbol)

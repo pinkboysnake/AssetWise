@@ -1,9 +1,9 @@
 from datetime import datetime
-import random
 import re
 import secrets
+import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.cache import cache
 from app.captcha import CAPTCHA_CHARS, generate_captcha_image
@@ -17,17 +17,43 @@ router = APIRouter(
     tags=["auth"]
 )
 
+RATE_WINDOW_SECONDS = 60
+CAPTCHA_LIMIT_PER_MIN = 30
+AUTH_LIMIT_PER_MIN = 10
+_rate_buckets: dict[str, list[float]] = {}
+
 
 def _captcha_key(captcha_id: str) -> str:
     return f"captcha:{captcha_id}"
 
 
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_rate_limit(scope: str, ip: str, limit: int) -> None:
+    now = time.monotonic()
+    key = f"{scope}:{ip}"
+    cutoff = now - RATE_WINDOW_SECONDS
+    recent = [ts for ts in _rate_buckets.get(key, ()) if ts > cutoff]
+    if len(recent) >= limit:
+        _rate_buckets[key] = recent
+        raise HTTPException(status_code=429, detail="操作过于频繁，请稍后再试")
+    recent.append(now)
+    _rate_buckets[key] = recent
+    if len(_rate_buckets) > 2048:
+        stale = [k for k, v in _rate_buckets.items() if not v or v[-1] <= cutoff]
+        for k in stale:
+            _rate_buckets.pop(k, None)
+
+
 @router.get("/captcha")
-async def get_captcha():
+async def get_captcha(request: Request):
     """
     获取登录验证码（图片 Base64 + 验证码 ID，答案缓存在 Redis，默认 5 分钟有效）
     """
-    code = "".join(random.choices(CAPTCHA_CHARS, k=4))
+    _enforce_rate_limit("captcha", _client_ip(request), CAPTCHA_LIMIT_PER_MIN)
+    code = "".join(secrets.choice(CAPTCHA_CHARS) for _ in range(4))
     captcha_id = secrets.token_hex(16)
     await cache.set(_captcha_key(captcha_id), code, settings.captcha_ttl_seconds)
     return {
@@ -41,10 +67,11 @@ async def get_captcha():
 
 
 @router.post("/login")
-async def login(payload: LoginPayload):
+async def login(payload: LoginPayload, request: Request):
     """
     登录：校验验证码（一次性消费）与用户名密码，签发 JWT 令牌
     """
+    _enforce_rate_limit("login", _client_ip(request), AUTH_LIMIT_PER_MIN)
     key = _captcha_key(payload.captcha_id)
     stored = await cache.get(key)
     if not stored or stored.lower() != payload.captcha_code.strip().lower():
@@ -78,12 +105,13 @@ async def auth_options():
 
 
 @router.post("/register")
-async def register(payload: RegisterPayload):
+async def register(payload: RegisterPayload, request: Request):
     """
     注册：校验验证码、用户名格式与密码强度，创建用户并直接签发 JWT
     """
     if not settings.allow_register:
         raise HTTPException(status_code=403, detail="注册已关闭")
+    _enforce_rate_limit("register", _client_ip(request), AUTH_LIMIT_PER_MIN)
     key = _captcha_key(payload.captcha_id)
     stored = await cache.get(key)
     if not stored or stored.lower() != payload.captcha_code.strip().lower():
@@ -95,8 +123,8 @@ async def register(payload: RegisterPayload):
         raise HTTPException(
             status_code=400, detail="用户名需为 3-32 位字母、数字或下划线"
         )
-    if len(payload.password) < 6:
-        raise HTTPException(status_code=400, detail="密码长度至少 6 位")
+    if len(payload.password) < 8:
+        raise HTTPException(status_code=400, detail="密码长度至少 8 位")
     if len(payload.password) > 64:
         raise HTTPException(status_code=400, detail="密码长度不能超过 64 位")
     if await load_user(username):

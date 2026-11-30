@@ -38,7 +38,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DEBUG=True
+      - DEBUG=False
       - API_HOST=0.0.0.0
       - API_PORT=8000
       - FRONTEND_URL=http://localhost:5173
@@ -46,7 +46,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
     volumes:
       - ./backend:/app
-    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
     depends_on:
       - mysql
       - redis
@@ -58,6 +58,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      target: build
     container_name: nas100-frontend
     ports:
       - "5173:5173"

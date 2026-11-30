@@ -1,6 +1,6 @@
 <script setup>
-import { computed, ref, toRaw, watch } from "vue";
-import { saveStrategies } from "../api/stockService";
+import { computed, onMounted, ref, toRaw, watch } from "vue";
+import { fetchStrategies, saveStrategies } from "../api/stockService";
 import {
   FEE_RATE,
   backtestable,
@@ -92,12 +92,20 @@ const groupOptions = computed(() => {
 });
 const SORT_KEYS = { annualized: "年化收益", return: "总收益" };
 const SORT_KEY = "assetwise.strategySort";
-const sortBy = ref(
-  SORT_KEYS[localStorage.getItem(SORT_KEY)]
-    ? localStorage.getItem(SORT_KEY)
-    : "annualized",
-);
-watch(sortBy, (value) => localStorage.setItem(SORT_KEY, value));
+function readLocal(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+const initialSort = readLocal(SORT_KEY);
+const sortBy = ref(SORT_KEYS[initialSort] ? initialSort : "annualized");
+watch(sortBy, (value) => {
+  try {
+    localStorage.setItem(SORT_KEY, value);
+  } catch {}
+});
 // 主键缺失（如不足 3 个月无法年化）的排在后面，再按另一口径排
 const ranked = computed(() => {
   const primary = sortBy.value;
@@ -171,7 +179,7 @@ const macdValue = computed(() => {
 const CHART_HEIGHT_KEY = "assetwise.strategyChartHeight";
 const MIN_CHART_HEIGHT = 160;
 const plotArea = ref(null);
-const storedChartHeight = localStorage.getItem(CHART_HEIGHT_KEY);
+const storedChartHeight = readLocal(CHART_HEIGHT_KEY);
 // "0" persists the collapsed state; no value means the CSS default height.
 const chartCollapsed = ref(storedChartHeight === "0");
 const chartHeight = ref(Number(storedChartHeight) || 0);
@@ -191,14 +199,16 @@ function setChartHeight(value, max = chartHeightLimit()) {
   );
 }
 function saveChartHeight() {
-  if (!chartCollapsed.value && !chartHeight.value) {
-    localStorage.removeItem(CHART_HEIGHT_KEY);
-    return;
-  }
-  localStorage.setItem(
-    CHART_HEIGHT_KEY,
-    chartCollapsed.value ? "0" : String(chartHeight.value),
-  );
+  try {
+    if (!chartCollapsed.value && !chartHeight.value) {
+      localStorage.removeItem(CHART_HEIGHT_KEY);
+      return;
+    }
+    localStorage.setItem(
+      CHART_HEIGHT_KEY,
+      chartCollapsed.value ? "0" : String(chartHeight.value),
+    );
+  } catch {}
 }
 function toggleChart() {
   chartDrag = null;
@@ -227,7 +237,9 @@ function resetChartResize() {
   chartDrag = null;
   chartCollapsed.value = false;
   chartHeight.value = 0;
-  localStorage.removeItem(CHART_HEIGHT_KEY);
+  try {
+    localStorage.removeItem(CHART_HEIGHT_KEY);
+  } catch {}
 }
 function keyChartResize(event) {
   if (event.key === "Home") {
@@ -257,6 +269,35 @@ const hoveredTrades = computed(() => {
 });
 
 const saveState = ref({ busy: false, text: "", error: false });
+const savedStrategies = ref([]);
+let savedRequestId = 0;
+
+async function loadSaved() {
+  const current = ++savedRequestId;
+  try {
+    const response = await fetchStrategies(props.symbol, props.period);
+    if (current === savedRequestId) {
+      savedStrategies.value = Array.isArray(response?.data) ? response.data : [];
+    }
+  } catch {
+    if (current === savedRequestId) savedStrategies.value = [];
+  }
+}
+
+onMounted(() => {
+  loadSaved();
+  watch(() => [props.symbol, props.period], loadSaved);
+});
+
+const savedSummary = computed(() => {
+  if (!savedStrategies.value.length) return "";
+  const latest = savedStrategies.value
+    .map((item) => item.updated_at || "")
+    .sort()
+    .at(-1);
+  return `已存档 ${savedStrategies.value.length} 个${latest ? ` (${latest.slice(0, 16)})` : ""}`;
+});
+
 async function save() {
   const state = saveState.value;
   if (state.busy || !strategies.value.length) return;
@@ -280,6 +321,7 @@ async function save() {
     });
     state.error = false;
     state.text = response.message || "已保存";
+    await loadSaved();
   } catch (failure) {
     state.error = true;
     state.text = failure.message;
@@ -322,6 +364,9 @@ async function save() {
           SORT_KEYS[sortBy]
         }}排序 · 仅用于研究，非投资建议</span
       >
+      <span v-if="savedSummary && !saveState.text" role="status">{{
+        savedSummary
+      }}</span>
       <span
         v-if="saveState.text"
         :class="saveState.error ? 'negative' : 'positive'"

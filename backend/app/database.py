@@ -54,10 +54,11 @@ class DailyOHLC(Base):
 class Strategy(Base):
     __tablename__ = "strategies"
     __table_args__ = (
-        UniqueConstraint("symbol", "period", "name", name="uk_strategy"),
+        UniqueConstraint("username", "symbol", "period", "name", name="uk_user_strategy"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), index=True, default="admin")
     symbol: Mapped[str] = mapped_column(String(16), index=True)
     period: Mapped[str] = mapped_column(String(8))
     name: Mapped[str] = mapped_column(String(64))
@@ -79,6 +80,7 @@ class Strategy(Base):
 class Bill(Base):
     __tablename__ = "bills"
 
+    username: Mapped[str] = mapped_column(String(64), primary_key=True, default="admin")
     month: Mapped[str] = mapped_column(String(7), primary_key=True)
     data: Mapped[dict] = mapped_column(JSON)
     source_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -93,6 +95,7 @@ class BillDay(Base):
     """每日收支（来自 Excel【每日明细】导入）"""
     __tablename__ = "bill_days"
 
+    username: Mapped[str] = mapped_column(String(64), primary_key=True, default="admin")
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
     expense: Mapped[float] = mapped_column(PRICE_DECIMAL)
     income: Mapped[float] = mapped_column(PRICE_DECIMAL)
@@ -117,6 +120,97 @@ class User(Base):
 def _make_engine(url: str):
     pool_options = {} if url.startswith("sqlite") else {"pool_size": 5, "max_overflow": 10}
     return create_async_engine(url, pool_pre_ping=True, **pool_options)
+
+
+def _legacy_owner(sync_conn, inspector) -> str:
+    if inspector.has_table("users"):
+        row = sync_conn.execute(
+            text("SELECT username FROM users ORDER BY id ASC LIMIT 1")
+        ).first()
+        if row and row[0]:
+            return str(row[0])
+    return "admin"
+
+
+def _migrate_user_scoped_tables(sync_conn):
+    """将旧版无 username 列的 strategies / bills / bill_days 表平滑升级为多用户隔离表"""
+    inspector = inspect(sync_conn)
+    owner = _legacy_owner(sync_conn, inspector)
+    is_sqlite = sync_conn.dialect.name == "sqlite"
+
+    if inspector.has_table("strategies"):
+        cols = {c["name"] for c in inspector.get_columns("strategies")}
+        if "username" not in cols:
+            if is_sqlite:
+                sync_conn.execute(text("ALTER TABLE strategies RENAME TO _legacy_strategies"))
+                Strategy.__table__.create(sync_conn)
+                sync_conn.execute(
+                    text(
+                        "INSERT INTO strategies (username, symbol, period, name, description, "
+                        "total_return, profit, latest_type, latest_text, buys, sells, stats, updated_at) "
+                        "SELECT :owner, symbol, period, name, description, total_return, profit, "
+                        "latest_type, latest_text, buys, sells, stats, updated_at FROM _legacy_strategies"
+                    ),
+                    {"owner": owner},
+                )
+                sync_conn.execute(text("DROP TABLE _legacy_strategies"))
+            else:
+                sync_conn.execute(
+                    text("ALTER TABLE strategies ADD COLUMN username VARCHAR(64) NOT NULL DEFAULT 'admin' AFTER id")
+                )
+                sync_conn.execute(text("UPDATE strategies SET username = :owner"), {"owner": owner})
+                idx_names = {idx["name"] for idx in inspector.get_indexes("strategies")}
+                if "uk_strategy" in idx_names:
+                    sync_conn.execute(text("ALTER TABLE strategies DROP INDEX uk_strategy"))
+                sync_conn.execute(
+                    text("ALTER TABLE strategies ADD UNIQUE KEY uk_user_strategy (username, symbol, period, name)")
+                )
+                sync_conn.execute(text("ALTER TABLE strategies ADD KEY ix_strategies_username (username)"))
+            logger.info("已将 strategies 表升级为按用户隔离（存量归属: %s）", owner)
+
+    if inspector.has_table("bills"):
+        cols = {c["name"] for c in inspector.get_columns("bills")}
+        if "username" not in cols:
+            if is_sqlite:
+                sync_conn.execute(text("ALTER TABLE bills RENAME TO _legacy_bills"))
+                Bill.__table__.create(sync_conn)
+                sync_conn.execute(
+                    text(
+                        "INSERT INTO bills (username, month, data, source_name, updated_at) "
+                        "SELECT :owner, month, data, source_name, updated_at FROM _legacy_bills"
+                    ),
+                    {"owner": owner},
+                )
+                sync_conn.execute(text("DROP TABLE _legacy_bills"))
+            else:
+                sync_conn.execute(
+                    text("ALTER TABLE bills ADD COLUMN username VARCHAR(64) NOT NULL DEFAULT 'admin' FIRST")
+                )
+                sync_conn.execute(text("UPDATE bills SET username = :owner"), {"owner": owner})
+                sync_conn.execute(text("ALTER TABLE bills DROP PRIMARY KEY, ADD PRIMARY KEY (username, month)"))
+            logger.info("已将 bills 表升级为按用户隔离（存量归属: %s）", owner)
+
+    if inspector.has_table("bill_days"):
+        cols = {c["name"] for c in inspector.get_columns("bill_days")}
+        if "username" not in cols:
+            if is_sqlite:
+                sync_conn.execute(text("ALTER TABLE bill_days RENAME TO _legacy_bill_days"))
+                BillDay.__table__.create(sync_conn)
+                sync_conn.execute(
+                    text(
+                        "INSERT INTO bill_days (username, day, expense, income) "
+                        "SELECT :owner, day, expense, income FROM _legacy_bill_days"
+                    ),
+                    {"owner": owner},
+                )
+                sync_conn.execute(text("DROP TABLE _legacy_bill_days"))
+            else:
+                sync_conn.execute(
+                    text("ALTER TABLE bill_days ADD COLUMN username VARCHAR(64) NOT NULL DEFAULT 'admin' FIRST")
+                )
+                sync_conn.execute(text("UPDATE bill_days SET username = :owner"), {"owner": owner})
+                sync_conn.execute(text("ALTER TABLE bill_days DROP PRIMARY KEY, ADD PRIMARY KEY (username, day)"))
+            logger.info("已将 bill_days 表升级为按用户隔离（存量归属: %s）", owner)
 
 
 def _add_missing_columns(sync_conn):
@@ -178,6 +272,7 @@ async def init_db():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_migrate_user_scoped_tables)
             await conn.run_sync(_add_missing_columns)
             await conn.execute(text("SELECT 1"))
         logger.info("数据库已连接: %s", url.split("@")[-1] if "@" in url else url)
@@ -191,6 +286,7 @@ async def init_db():
         dialect = engine.dialect.name
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_migrate_user_scoped_tables)
             await conn.run_sync(_add_missing_columns)
         Session = async_sessionmaker(engine, expire_on_commit=False)
         return False
@@ -209,6 +305,7 @@ async def backup_to_sqlite(path: str = "AssetWise.db") -> dict[str, int]:
     try:
         async with target.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_migrate_user_scoped_tables)
             await conn.run_sync(_add_missing_columns)
             for table, rows in tables.items():
                 await conn.execute(table.delete())
@@ -279,7 +376,7 @@ async def load_latest(symbol: str, count: int = 10):
 
 
 async def upsert_rows(symbol: str, rows: list[dict]):
-    """写入/更新行情数据"""
+    """批量写入/更新行情数据"""
     if not rows:
         return
     async with Session() as session:
@@ -298,27 +395,32 @@ async def upsert_rows(symbol: str, rows: list[dict]):
                 "`high`=excluded.`high`, `low`=excluded.`low`, `close`=excluded.`close`, "
                 "volume=excluded.volume"
             )
-        for row in rows:
-            await session.execute(stmt, {"symbol": symbol, **row})
+        params = [{"symbol": symbol, **row} for row in rows]
+        for offset in range(0, len(params), 1000):
+            await session.execute(stmt, params[offset:offset + 1000])
         await session.commit()
 
 
-async def save_strategies(symbol: str, period: str, items: list[dict]):
-    """覆盖式保存某标的、某区间下的全部策略"""
+async def save_strategies(username: str, symbol: str, period: str, items: list[dict]):
+    """覆盖式保存某用户、某标的、某区间下的全部策略"""
     async with Session() as session:
         await session.execute(
-            text("DELETE FROM strategies WHERE symbol = :symbol AND period = :period"),
-            {"symbol": symbol, "period": period},
+            text(
+                "DELETE FROM strategies "
+                "WHERE username = :username AND symbol = :symbol AND period = :period"
+            ),
+            {"username": username, "symbol": symbol, "period": period},
         )
-        for item in items:
-            await session.execute(
-                text(
-                    "INSERT INTO strategies (symbol, period, name, description, total_return, "
-                    "profit, latest_type, latest_text, buys, sells, stats) VALUES "
-                    "(:symbol, :period, :name, :description, :total_return, :profit, "
-                    ":latest_type, :latest_text, :buys, :sells, :stats)"
-                ),
+        if items:
+            stmt = text(
+                "INSERT INTO strategies (username, symbol, period, name, description, total_return, "
+                "profit, latest_type, latest_text, buys, sells, stats) VALUES "
+                "(:username, :symbol, :period, :name, :description, :total_return, :profit, "
+                ":latest_type, :latest_text, :buys, :sells, :stats)"
+            )
+            params = [
                 {
+                    "username": username,
                     "symbol": symbol,
                     "period": period,
                     **{k: item.get(k) for k in (
@@ -327,21 +429,26 @@ async def save_strategies(symbol: str, period: str, items: list[dict]):
                     )},
                     **{k: json.dumps(item.get(k) or [], ensure_ascii=False)
                        for k in ("buys", "sells", "stats")},
-                },
-            )
+                }
+                for item in items
+            ]
+            await session.execute(stmt, params)
         await session.commit()
 
 
-async def load_strategies(symbol: str | None = None, period: str | None = None):
-    """读取已保存的策略，可按标的 / 区间过滤"""
-    clauses, params = [], {}
+async def load_strategies(
+    username: str, symbol: str | None = None, period: str | None = None
+):
+    """读取当前用户已保存的策略，可按标的 / 区间过滤"""
+    clauses = ["username = :username"]
+    params: dict[str, object] = {"username": username}
     if symbol:
         clauses.append("symbol = :symbol")
         params["symbol"] = symbol
     if period:
         clauses.append("period = :period")
         params["period"] = period
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    where = f"WHERE {' AND '.join(clauses)}"
 
     async def query(factory):
         async with factory() as session:
@@ -369,16 +476,27 @@ async def load_strategies(symbol: str | None = None, period: str | None = None):
     return await _with_fallback(query)
 
 
-async def save_bill(month: str, data: dict, source_name: str | None):
-    """按月份覆盖保存解析后的账单"""
+async def save_bill(username: str, month: str, data: dict, source_name: str | None):
+    """按用户+月份覆盖保存解析后的账单"""
     async with Session() as session:
-        await session.execute(text("DELETE FROM bills WHERE month = :month"), {"month": month})
+        if dialect == "mysql":
+            stmt = text(
+                "INSERT INTO bills (username, month, data, source_name) "
+                "VALUES (:username, :month, :data, :source_name) "
+                "ON DUPLICATE KEY UPDATE data=VALUES(data), source_name=VALUES(source_name)"
+            )
+        else:
+            stmt = text(
+                "INSERT INTO bills (username, month, data, source_name) "
+                "VALUES (:username, :month, :data, :source_name) "
+                "ON CONFLICT(username, month) DO UPDATE SET "
+                "data=excluded.data, source_name=excluded.source_name, "
+                "updated_at=CURRENT_TIMESTAMP"
+            )
         await session.execute(
-            text(
-                "INSERT INTO bills (month, data, source_name) "
-                "VALUES (:month, :data, :source_name)"
-            ),
+            stmt,
             {
+                "username": username,
                 "month": month,
                 "data": json.dumps(data, ensure_ascii=False),
                 "source_name": source_name,
@@ -387,16 +505,17 @@ async def save_bill(month: str, data: dict, source_name: str | None):
         await session.commit()
 
 
-async def load_bills() -> list[dict]:
-    """读取全部账单，按月份倒序"""
+async def load_bills(username: str) -> list[dict]:
+    """读取当前用户的全部账单，按月份倒序"""
 
     async def query(factory):
         async with factory() as session:
             result = await session.execute(
                 text(
                     "SELECT month, data, source_name, updated_at FROM bills "
-                    "ORDER BY month DESC"
-                )
+                    "WHERE username = :username ORDER BY month DESC"
+                ),
+                {"username": username},
             )
             rows = []
             for row in result.mappings().all():
@@ -410,27 +529,41 @@ async def load_bills() -> list[dict]:
     return await _with_fallback(query)
 
 
-async def save_bill_days(days: list[dict]):
-    """按日期覆盖保存每日收支 [{day, expense, income}]"""
+async def save_bill_days(username: str, days: list[dict]):
+    """按用户+日期批量覆盖保存每日收支 [{day, expense, income}]"""
     if not days:
         return
     async with Session() as session:
-        for item in days:
-            await session.execute(text("DELETE FROM bill_days WHERE day = :day"), {"day": item["day"]})
-            await session.execute(
-                text("INSERT INTO bill_days (day, expense, income) VALUES (:day, :expense, :income)"),
-                item,
+        if dialect == "mysql":
+            stmt = text(
+                "INSERT INTO bill_days (username, day, expense, income) "
+                "VALUES (:username, :day, :expense, :income) "
+                "ON DUPLICATE KEY UPDATE expense=VALUES(expense), income=VALUES(income)"
             )
+        else:
+            stmt = text(
+                "INSERT INTO bill_days (username, day, expense, income) "
+                "VALUES (:username, :day, :expense, :income) "
+                "ON CONFLICT(username, day) DO UPDATE SET "
+                "expense=excluded.expense, income=excluded.income"
+            )
+        params = [{"username": username, **item} for item in days]
+        for offset in range(0, len(params), 1000):
+            await session.execute(stmt, params[offset:offset + 1000])
         await session.commit()
 
 
-async def load_bill_days() -> list[dict]:
-    """读取全部每日收支，按日期升序"""
+async def load_bill_days(username: str) -> list[dict]:
+    """读取当前用户的全部每日收支，按日期升序"""
 
     async def query(factory):
         async with factory() as session:
             result = await session.execute(
-                text("SELECT day, expense, income FROM bill_days ORDER BY day")
+                text(
+                    "SELECT day, expense, income FROM bill_days "
+                    "WHERE username = :username ORDER BY day"
+                ),
+                {"username": username},
             )
             return [
                 {"day": row["day"], "expense": float(row["expense"]), "income": float(row["income"])}
@@ -440,10 +573,16 @@ async def load_bill_days() -> list[dict]:
     return await _with_fallback(query)
 
 
-async def delete_bill(month: str) -> int:
+async def delete_bill(username: str, month: str) -> int:
+    """删除当前用户某月账单，并同步清理该月每日明细"""
     async with Session() as session:
         result = await session.execute(
-            text("DELETE FROM bills WHERE month = :month"), {"month": month}
+            text("DELETE FROM bills WHERE username = :username AND month = :month"),
+            {"username": username, "month": month},
+        )
+        await session.execute(
+            text("DELETE FROM bill_days WHERE username = :username AND day LIKE :prefix"),
+            {"username": username, "prefix": f"{month}-%"},
         )
         await session.commit()
         return result.rowcount

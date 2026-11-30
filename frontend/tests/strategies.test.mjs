@@ -7,6 +7,7 @@ import {
   buildStrategies,
   marketMetrics,
   pairBenchmark,
+  payoffRatio,
   referenceSymbols,
   rsi,
   rsiForBars,
@@ -315,7 +316,7 @@ test("all chartable strategies have specific rules and a relevant, complete glos
   assert.match(gradient.rules.join(" "), /下跌投 190 元，上涨投 10 元/);
   assert.match(gradient.rules.join(" "), /持平时沿用/);
   assert.match(guide("我的策略·周线120均线定投").rules.join(" "), /每周最多一笔/);
-  assert.match(guide("我的策略·周线分层梯度定投").rules.join(" "), /日收盘价.*逐日投入/);
+  assert.match(guide("我的策略·周线分层梯度定投").rules.join(" "), /周线 MA20 → MA60 → MA120/);
   assert.match(guide("网格交易·5%").rules.join(" "), /每格份数固定/);
   assert.match(guide("BTC·156周均线倍数定投").rules.join(" "), /停止标记不是卖出/);
   const unknown = describeStrategy({ name: "Future strategy", stats: [] });
@@ -701,3 +702,89 @@ test("reference symbols include FX for non-USD indices", () => {
   for (const code of ["^IRX", "GBPUSD=X", "JPY=X", "KRW=X"])
     assert.ok(codes.includes(code));
 });
+
+test("payoffRatio divides average winning return by average losing magnitude", () => {
+  assert.ok(Math.abs(payoffRatio([0.1, 0.2, -0.05, -0.15]) - 1.5) < 1e-12);
+  assert.ok(Math.abs(payoffRatio([0.08, 0, -0.1, NaN, Infinity]) - 0.8) < 1e-12);
+  assert.equal(payoffRatio([]), null);
+  assert.equal(payoffRatio([0.1, 0.2]), null);
+  assert.equal(payoffRatio([-0.1, -0.2]), null);
+  assert.equal(payoffRatio([0, 0]), null);
+});
+
+test("timing, pair and rotation strategies expose payoff ratio stat and glossary term", () => {
+  const count = 900;
+  const series = makeSeries(
+    count,
+    (index) => 100 * (1 + 0.25 * Math.sin(index / 25)),
+  );
+  const list = buildStrategies({
+    series,
+    windowStart: series[count - 500].date,
+    symbol: "AAPL",
+    label: "苹果",
+    reference: reference(count),
+  });
+  for (const name of [
+    "均线交叉·MA20/MA60",
+    "配对交易·统计套利",
+    "指数轮动·3个月动量",
+  ]) {
+    const item = list.find((card) => card.name === name);
+    assert.ok(item, name);
+    const stat = item.stats.find((entry) => entry.label === "盈亏比");
+    assert.ok(stat, `${name} missing 盈亏比 stat`);
+    if (Number.isFinite(item.payoffRatio)) {
+      assert.equal(stat.value, item.payoffRatio.toFixed(2));
+      assert.equal(stat.className, item.payoffRatio >= 1 ? "positive" : "negative");
+    } else {
+      assert.equal(stat.value, "—");
+      assert.equal(stat.className, "");
+    }
+    const guide = describeStrategy(item);
+    assert.ok(
+      guide.terms.some((entry) => entry.term === "盈亏比" && entry.definition),
+      `${name} missing 盈亏比 glossary term`,
+    );
+  }
+  const dca = list.find((card) => card.name === "普通定投·每日100元");
+  assert.equal(
+    dca.stats.find((entry) => entry.label === "盈亏比"),
+    undefined,
+  );
+});
+
+test("weekly layered gradient DCA buys once per week using weekly MA20/60/120 tiers", () => {
+  const weekCloses = [
+    ...Array.from({ length: 120 }, (_, w) => 100 + w), // MA20 < MA60 < MA120 fail? Wait: rising means MA20 > MA60 > MA120!
+    300, // >= MA20 -> 100
+    205, // < MA20, >= MA60 -> 110
+    170, // < MA60, >= MA120 -> 120
+    120, // < MA120 -> 130
+  ];
+  const series = [];
+  for (let week = 0; week < weekCloses.length; week++) {
+    for (let day = 0; day < 5; day++) {
+      const date = new Date(Date.parse("2020-01-06") + (week * 7 + day) * DAY)
+        .toISOString()
+        .slice(0, 10);
+      const close = day === 4 ? weekCloses[week] : 150;
+      series.push({ date, open: close, high: close, low: close, close, volume: 100 });
+    }
+  }
+  const start = 120 * 5;
+  const card = buildStrategies({
+    series,
+    windowStart: series[start].date,
+    symbol: "TEST",
+    label: "测试",
+    reference: {},
+  }).find((item) => item.name === "我的策略·周线分层梯度定投");
+  assert.deepEqual(
+    card.buys.map((buy) => buy.amount),
+    [100, 110, 120, 130],
+  );
+  assert.equal(card.buys.length, 4);
+});
+
+
