@@ -12,7 +12,8 @@ import {
 import { DEFAULT_THEME, themePalette } from "../theme";
 import { barTime, number } from "../format";
 import { createTradeMarkers } from "../tradeMarkers";
-import { rsi, rsiForBars } from "../strategies";
+import { adx, dmiForBars, kdj, rsi, rsiForBars } from "../strategies";
+import { oscillatorBand, oscillatorHeight } from "../chartLayout";
 
 const props = defineProps({
   bars: { type: Array, default: () => [] },
@@ -24,6 +25,11 @@ const props = defineProps({
   theme: { type: String, default: DEFAULT_THEME },
   showMacd: Boolean,
   showRsi: Boolean,
+  showKdj: Boolean,
+  showDmi: Boolean,
+  rsiPeriod: { type: Number, default: 14 },
+  kdjParams: { type: Array, default: () => [9, 3, 3] },
+  dmiPeriod: { type: Number, default: 14 },
   rsiRows: { type: Array, default: () => [] },
   macd: { type: Object, default: null },
   buyMarkers: { type: Array, default: () => [] },
@@ -43,6 +49,15 @@ let macdDea;
 let rsiLine;
 let rsiUpper;
 let rsiLower;
+let kdjK;
+let kdjD;
+let kdjJ;
+let kdjUpper;
+let kdjLower;
+let dmiPlus;
+let dmiMinus;
+let dmiAdx;
+let dmiLevel;
 let zoneBottom;
 let zoneTop;
 let measureLine;
@@ -52,22 +67,77 @@ let observer;
 let fitted = { first: undefined, length: 0 };
 const rsiValues = computed(() =>
   props.showRsi && props.rsiRows.length
-    ? rsiForBars(props.bars, props.rsiRows)
-    : rsi(props.bars.map((bar) => bar.close)),
+    ? rsiForBars(props.bars, props.rsiRows, props.rsiPeriod)
+    : rsi(
+        props.bars.map((bar) => bar.close),
+        props.rsiPeriod,
+      ),
 );
-const rsiHoverDate = ref(null);
-const activeRsi = computed(() => {
-  const index = rsiHoverDate.value === null
-    ? props.bars.length - 1
-    : props.bars.findIndex((bar) => bar.date === rsiHoverDate.value);
-  return rsiValues.value[index] ?? null;
+const kdjTuple = computed(() => {
+  const [n = 9, m1 = 3, m2 = 3] = props.kdjParams || [];
+  return [n, m1, m2];
 });
+const kdjValues = computed(() => kdj(props.bars, ...kdjTuple.value));
+const dmiValues = computed(() =>
+  props.showDmi && props.rsiRows.length
+    ? dmiForBars(props.bars, props.rsiRows, props.dmiPeriod)
+    : adx(props.bars, props.dmiPeriod),
+);
+const hoverDate = ref(null);
+const hoverIndex = computed(() =>
+  hoverDate.value === null
+    ? props.bars.length - 1
+    : props.bars.findIndex((bar) => bar.date === hoverDate.value),
+);
+const activeRsi = computed(() => rsiValues.value[hoverIndex.value] ?? null);
+const activeKdj = computed(() => {
+  const index = hoverIndex.value;
+  const values = kdjValues.value;
+  return values.k[index] == null
+    ? null
+    : { k: values.k[index], d: values.d[index], j: values.j[index] };
+});
+const activeDmi = computed(() => {
+  const index = hoverIndex.value;
+  const values = dmiValues.value;
+  return values.plus[index] == null
+    ? null
+    : { plus: values.plus[index], minus: values.minus[index], adx: values.value[index] };
+});
+const legendStyle = (offset) =>
+  offset
+    ? { bottom: `calc(${Math.round(offset * 100)}% + 24px)` }
+    : { left: "52px" };
+const rsiLegendStyle = computed(() => legendStyle(bandOffsets().rsi));
+const dmiLegendStyle = computed(() => legendStyle(bandOffsets().dmi));
+const chartLabel = computed(() => {
+  const extras = [
+    props.showRsi && "RSI相对强弱指数",
+    props.showKdj && "KDJ随机指标",
+    props.showDmi && "DMI趋向指标",
+  ].filter(Boolean);
+  return extras.length
+    ? `价格蜡烛线、成交量和${extras.join("、")}图`
+    : "价格蜡烛线和成交量图";
+});
+
+// 底部指标区自下而上依次为 KDJ、RSI、DMI
+function bandOffsets() {
+  const band = oscillatorBand(props.showRsi, props.showKdj, props.showDmi);
+  const rsiOffset = props.showKdj ? band : 0;
+  return {
+    band,
+    kdj: 0,
+    rsi: rsiOffset,
+    dmi: rsiOffset + (props.showRsi ? band : 0),
+  };
+}
 
 function paneBottom() {
   const vol = props.showVolume;
   const macd = props.showMacd;
   const bottom = vol && macd ? 0.35 : vol ? 0.2 : macd ? 0.18 : 0.06;
-  return bottom + (props.showRsi ? 0.30 : 0);
+  return bottom + oscillatorHeight(props.showRsi, props.showKdj, props.showDmi);
 }
 
 function colors() {
@@ -128,27 +198,62 @@ function candleOptions() {
 
 function applyScaleMargins() {
   if (!chart) return;
-  const rsiHeight = props.showRsi ? 0.30 : 0;
+  const lowerHeight = oscillatorHeight(props.showRsi, props.showKdj, props.showDmi);
+  const offsets = bandOffsets();
+  const bandMargins = (offset) => ({
+    top: 1 - offset - offsets.band + 0.02,
+    bottom: offset + 0.03,
+  });
   chart.priceScale("right").applyOptions({
     scaleMargins: { top: 0.1, bottom: paneBottom() },
   });
   chart.priceScale("volume").applyOptions({
     visible: props.showVolume,
     scaleMargins: {
-      top: (props.showMacd ? 0.68 : 0.86) - rsiHeight,
-      bottom: (props.showMacd ? 0.12 : 0) + rsiHeight,
+      top: (props.showMacd ? 0.68 : 0.86) - lowerHeight,
+      bottom: (props.showMacd ? 0.12 : 0) + lowerHeight,
     },
   });
   chart.priceScale("macd").applyOptions({
     visible: props.showMacd,
     scaleMargins: {
-      top: (props.showVolume ? 0.88 : 0.85) - rsiHeight,
-      bottom: rsiHeight,
+      top: (props.showVolume ? 0.88 : 0.85) - lowerHeight,
+      bottom: lowerHeight,
     },
   });
-  rsiLine?.priceScale().applyOptions({
-    scaleMargins: { top: 0.72, bottom: 0.03 },
-  });
+  rsiLine?.priceScale().applyOptions({ scaleMargins: bandMargins(offsets.rsi) });
+  kdjK?.priceScale().applyOptions({ scaleMargins: bandMargins(offsets.kdj) });
+  dmiAdx?.priceScale().applyOptions({ scaleMargins: bandMargins(offsets.dmi) });
+}
+
+function updateDmi() {
+  if (!dmiAdx) return;
+  const values = props.showDmi ? dmiValues.value : null;
+  const points = (key) =>
+    values
+      ? props.bars.map((bar, index) => {
+          const value = values[key][index];
+          return value === null ? { time: bar.date } : { time: bar.date, value };
+        })
+      : [];
+  dmiPlus.setData(points("plus"));
+  dmiMinus.setData(points("minus"));
+  dmiAdx.setData(points("value"));
+}
+
+function updateKdj() {
+  if (!kdjK) return;
+  const values = props.showKdj ? kdjValues.value : null;
+  const points = (key) =>
+    values
+      ? props.bars.map((bar, index) => {
+          const value = values[key][index];
+          return value === null ? { time: bar.date } : { time: bar.date, value };
+        })
+      : [];
+  kdjK.setData(points("k"));
+  kdjD.setData(points("d"));
+  kdjJ.setData(points("j"));
 }
 
 function updateRsi() {
@@ -159,6 +264,37 @@ function updateRsi() {
         return value === null ? { time: bar.date } : { time: bar.date, value };
       })
     : []);
+}
+
+function updateMacd() {
+  if (!macdHist) return;
+  const palette = themePalette(props.theme);
+  const macd = props.macd;
+  if (!macd) {
+    macdHist.setData([]);
+    macdDif.setData([]);
+    macdDea.setData([]);
+    return;
+  }
+  macdHist.setData(
+    props.bars.map((bar, index) => ({
+      time: bar.date,
+      value: macd.hist[index],
+      color: `${macd.hist[index] >= 0 ? palette.green : palette.red}60`,
+    })),
+  );
+  macdDif.setData(
+    props.bars.map((bar, index) => ({
+      time: bar.date,
+      value: macd.dif[index],
+    })),
+  );
+  macdDea.setData(
+    props.bars.map((bar, index) => ({
+      time: bar.date,
+      value: macd.dea[index],
+    })),
+  );
 }
 
 function update() {
@@ -218,30 +354,11 @@ function update() {
       color: `${bar.close >= bar.open ? palette.green : palette.red}60`,
     })),
   );
-  if (props.macd) {
-    const macd = props.macd;
-    macdHist.setData(
-      props.bars.map((bar, index) => ({
-        time: bar.date,
-        value: macd.hist[index],
-        color: `${macd.hist[index] >= 0 ? palette.green : palette.red}60`,
-      })),
-    );
-    macdDif.setData(
-      props.bars.map((bar, index) => ({
-        time: bar.date,
-        value: macd.dif[index],
-      })),
-    );
-    macdDea.setData(
-      props.bars.map((bar, index) => ({
-        time: bar.date,
-        value: macd.dea[index],
-      })),
-    );
-  }
+  updateMacd();
   updateAverages();
   updateRsi();
+  updateKdj();
+  updateDmi();
   setMarkers();
   // 只在换标的/周期等数据集变化时铺满，后台刷新保留用户的缩放
   const first = props.bars[0]?.date;
@@ -375,17 +492,25 @@ function configureAverages() {
   if (!chart) return;
   for (const { series } of averages) chart.removeSeries(series);
   const palette = themePalette(props.theme);
-  const colors = {
-    20: palette["chart-gold"],
-    60: palette["chart-blue"],
-    120: palette["chart-violet"],
-  };
-  averages = [...new Set(props.averagePeriods)]
-    .filter((period) => Number.isInteger(period) && period > 0)
-    .map((period) => ({
+  const slotColors = [
+    palette["chart-gold"],
+    palette["chart-blue"],
+    palette["chart-violet"],
+  ];
+  const seen = new Set();
+  averages = props.averagePeriods
+    .map((period, slot) => ({
+      period,
+      color: slotColors[slot] || palette.muted,
+    }))
+    .filter(
+      ({ period }) =>
+        Number.isInteger(period) && period > 0 && !seen.has(period) && seen.add(period),
+    )
+    .map(({ period, color }) => ({
       period,
       series: chart.addSeries(LineSeries, {
-        color: colors[period] || palette.muted,
+        color,
         lineWidth: 1,
         visible: props.showAverage,
         priceLineVisible: false,
@@ -468,6 +593,68 @@ onMounted(() => {
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: false,
   });
+  // J 值可超出 0–100，坐标至少覆盖 0–100 并随 J 扩展
+  const kdjOptions = (color) => ({
+    priceScaleId: "kdj",
+    color,
+    lineWidth: 2,
+    visible: props.showKdj,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    autoscaleInfoProvider: (original) => {
+      const range = original()?.priceRange;
+      return {
+        priceRange: {
+          minValue: Math.min(0, range?.minValue ?? 0),
+          maxValue: Math.max(100, range?.maxValue ?? 100),
+        },
+      };
+    },
+  });
+  kdjK = chart.addSeries(LineSeries, kdjOptions(palette["chart-gold"]));
+  kdjD = chart.addSeries(LineSeries, kdjOptions(palette["chart-blue"]));
+  kdjJ = chart.addSeries(LineSeries, kdjOptions(palette["chart-violet"]));
+  kdjUpper = kdjK.createPriceLine({
+    price: 80,
+    color: palette.red,
+    lineWidth: 1,
+    lineStyle: LineStyle.Dashed,
+    axisLabelVisible: false,
+  });
+  kdjLower = kdjK.createPriceLine({
+    price: 20,
+    color: palette.green,
+    lineWidth: 1,
+    lineStyle: LineStyle.Dashed,
+    axisLabelVisible: false,
+  });
+  // DI、ADX 取值 0–100，常见区间偏低，坐标至少覆盖 0–50
+  const dmiOptions = (color) => ({
+    priceScaleId: "dmi",
+    color,
+    lineWidth: 2,
+    visible: props.showDmi,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+    autoscaleInfoProvider: (original) => ({
+      priceRange: {
+        minValue: 0,
+        maxValue: Math.max(50, original()?.priceRange?.maxValue ?? 50),
+      },
+    }),
+  });
+  dmiPlus = chart.addSeries(LineSeries, dmiOptions(palette.green));
+  dmiMinus = chart.addSeries(LineSeries, dmiOptions(palette.red));
+  dmiAdx = chart.addSeries(LineSeries, dmiOptions(palette["chart-gold"]));
+  dmiLevel = dmiAdx.createPriceLine({
+    price: 25,
+    color: palette.muted,
+    lineWidth: 1,
+    lineStyle: LineStyle.Dashed,
+    axisLabelVisible: false,
+  });
   zoneBottom = chart.addSeries(LineSeries, {
     color: palette.green,
     lineWidth: 2,
@@ -502,7 +689,7 @@ onMounted(() => {
   configureAverages();
   let lastHoverDate = null;
   chart.subscribeCrosshairMove((event) => {
-    rsiHoverDate.value = typeof event.time === "string" ? event.time : null;
+    hoverDate.value = typeof event.time === "string" ? event.time : null;
     const bar = event.seriesData.get(candles);
     if (!bar) {
       if (lastHoverDate !== null) {
@@ -537,7 +724,14 @@ onMounted(() => {
 });
 
 watch(() => props.bars, update);
-watch(() => props.rsiRows, updateRsi);
+watch(() => props.macd, updateMacd);
+watch(() => props.rsiPeriod, updateRsi);
+watch(() => props.kdjParams, updateKdj, { deep: true });
+watch(() => props.dmiPeriod, updateDmi);
+watch(() => props.rsiRows, () => {
+  updateRsi();
+  updateDmi();
+});
 watch(() => [props.buyMarkers, props.sellMarkers], setMarkers, { deep: true });
 watch(() => props.zoneBands, update, { deep: true });
 watch(
@@ -558,6 +752,15 @@ watch(
     rsiLine.applyOptions({ color: palette["chart-violet"] });
     rsiUpper.applyOptions({ color: palette.red });
     rsiLower.applyOptions({ color: palette.green });
+    kdjK.applyOptions({ color: palette["chart-gold"] });
+    kdjD.applyOptions({ color: palette["chart-blue"] });
+    kdjJ.applyOptions({ color: palette["chart-violet"] });
+    kdjUpper.applyOptions({ color: palette.red });
+    kdjLower.applyOptions({ color: palette.green });
+    dmiPlus.applyOptions({ color: palette.green });
+    dmiMinus.applyOptions({ color: palette.red });
+    dmiAdx.applyOptions({ color: palette["chart-gold"] });
+    dmiLevel.applyOptions({ color: palette.muted });
     zoneBottom.applyOptions({ color: palette.green });
     zoneTop.applyOptions({ color: palette.red });
     measureLine.applyOptions({ color: palette["chart-gold"] });
@@ -588,6 +791,22 @@ watch(
   (visible) => {
     rsiLine?.applyOptions({ visible });
     updateRsi();
+    applyScaleMargins();
+  },
+);
+watch(
+  () => props.showKdj,
+  (visible) => {
+    for (const series of [kdjK, kdjD, kdjJ]) series?.applyOptions({ visible });
+    updateKdj();
+    applyScaleMargins();
+  },
+);
+watch(
+  () => props.showDmi,
+  (visible) => {
+    for (const series of [dmiPlus, dmiMinus, dmiAdx]) series?.applyOptions({ visible });
+    updateDmi();
     applyScaleMargins();
   },
 );
@@ -634,13 +853,34 @@ defineExpose({
   <div
     ref="container"
     class="candle-canvas"
-    :aria-label="showRsi ? '价格蜡烛线、成交量和RSI相对强弱指数图' : '价格蜡烛线和成交量图'"
+    :aria-label="chartLabel"
     role="img"
   ></div>
-  <div v-if="showRsi" class="rsi-legend" role="status">
-    RSI(14) <b>{{ number(activeRsi) }}</b>
+  <div v-if="showRsi" class="rsi-legend" :style="rsiLegendStyle" role="status">
+    RSI({{ rsiPeriod }}) <b>{{ number(activeRsi) }}</b>
     <span>超买 70 / 超卖 30</span>
-    <span v-if="activeRsi === null">至少需要 15 根 K 线</span>
+    <span v-if="activeRsi === null">至少需要 {{ rsiPeriod + 1 }} 根 K 线</span>
+  </div>
+  <div v-if="showKdj" class="kdj-legend" :style="legendStyle(0)" role="status">
+    KDJ({{ kdjTuple.join(",") }})
+    <template v-if="activeKdj">
+      <b class="kdj-k">K {{ number(activeKdj.k) }}</b>
+      <b class="kdj-d">D {{ number(activeKdj.d) }}</b>
+      <b class="kdj-j">J {{ number(activeKdj.j) }}</b>
+    </template>
+    <span>超买 80 / 超卖 20</span>
+    <span v-if="!activeKdj">至少需要 {{ kdjTuple[0] }} 根 K 线</span>
+  </div>
+  <div v-if="showDmi" class="dmi-legend" :style="dmiLegendStyle" role="status">
+    DMI({{ dmiPeriod }})
+    <template v-if="activeDmi">
+      <b class="dmi-plus">+DI {{ number(activeDmi.plus) }}</b>
+      <b class="dmi-minus">−DI {{ number(activeDmi.minus) }}</b>
+      <b class="dmi-adx">ADX {{ number(activeDmi.adx) }}</b>
+    </template>
+    <span>ADX 25 参考线</span>
+    <span v-if="!activeDmi">至少需要 {{ dmiPeriod + 1 }} 根 K 线</span>
+    <span v-else-if="activeDmi.adx === null">ADX 至少需要 {{ dmiPeriod * 2 }} 根 K 线</span>
   </div>
 </template>
 
@@ -665,5 +905,43 @@ defineExpose({
 .rsi-legend span {
   margin-left: 8px;
   color: var(--muted);
+}
+.kdj-legend,
+.dmi-legend {
+  position: absolute;
+  bottom: 28px;
+  left: 12px;
+  z-index: 2;
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
+}
+.kdj-legend b,
+.dmi-legend b {
+  margin-left: 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.kdj-legend span,
+.dmi-legend span {
+  margin-left: 8px;
+}
+.kdj-legend .kdj-k {
+  color: var(--chart-gold);
+}
+.kdj-legend .kdj-d {
+  color: var(--chart-blue);
+}
+.kdj-legend .kdj-j {
+  color: var(--chart-violet);
+}
+.dmi-legend .dmi-plus {
+  color: var(--green);
+}
+.dmi-legend .dmi-minus {
+  color: var(--red);
+}
+.dmi-legend .dmi-adx {
+  color: var(--chart-gold);
 }
 </style>

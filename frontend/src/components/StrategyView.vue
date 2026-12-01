@@ -9,6 +9,7 @@ import {
 } from "../strategies";
 import { loadReferenceRows, referenceRows } from "../referenceStore";
 import { barTime, compact, number, price } from "../format";
+import { legendOffset } from "../chartLayout";
 import CandleChart from "./CandleChart.vue";
 import { describeStrategy } from "../strategyDescriptions";
 
@@ -25,6 +26,13 @@ const props = defineProps({
   showVolume: Boolean,
   showMacd: Boolean,
   showRsi: Boolean,
+  showKdj: Boolean,
+  showDmi: Boolean,
+  averagePeriods: { type: Array, default: () => [20, 60, 120] },
+  macdParams: { type: Array, default: () => [12, 26, 9] },
+  rsiPeriod: { type: Number, default: 14 },
+  kdjParams: { type: Array, default: () => [9, 3, 3] },
+  dmiPeriod: { type: Number, default: 14 },
   macd: { type: Object, default: null },
   loading: { type: Boolean, default: false },
   error: { type: String, default: "" },
@@ -149,25 +157,34 @@ const ACTION_TEXT = {
   stop: "停止定投",
 };
 const hoverTime = ref("");
-const AVERAGE_PERIODS = [20, 60, 120];
-const AVERAGE_COLORS = {
-  20: "var(--chart-gold)",
-  60: "var(--chart-blue)",
-  120: "var(--chart-violet)",
-};
+const AVERAGE_SLOT_COLORS = [
+  "var(--chart-gold)",
+  "var(--chart-blue)",
+  "var(--chart-violet)",
+];
 const indicatorIndex = computed(() => {
   const index = props.bars.findIndex((bar) => bar.date === hoverTime.value);
   return index >= 0 ? index : props.bars.length - 1;
 });
 const averageValues = computed(() => {
   const index = indicatorIndex.value;
-  return AVERAGE_PERIODS.map((period) => {
-    if (index + 1 < period) return { period, value: null };
-    let sum = 0;
-    for (let at = index - period + 1; at <= index; at += 1)
-      sum += props.bars[at].close;
-    return { period, value: sum / period };
-  });
+  const seen = new Set();
+  return props.averagePeriods
+    .map((period, slot) => ({
+      period,
+      color: AVERAGE_SLOT_COLORS[slot] || "var(--muted)",
+    }))
+    .filter(
+      ({ period }) =>
+        Number.isInteger(period) && period > 0 && !seen.has(period) && seen.add(period),
+    )
+    .map(({ period, color }) => {
+      if (index + 1 < period) return { period, color, value: null };
+      let sum = 0;
+      for (let at = index - period + 1; at <= index; at += 1)
+        sum += props.bars[at].close;
+      return { period, color, value: sum / period };
+    });
 });
 const macdValue = computed(() => {
   const data = props.macd;
@@ -428,11 +445,16 @@ async function save() {
             :interval="interval"
             :theme="theme"
             :show-average="showAverage"
-            :average-periods="AVERAGE_PERIODS"
+            :average-periods="averagePeriods"
             :show-volume="showVolume"
             :show-macd="showMacd"
             :macd="macd"
             :show-rsi="showRsi"
+            :show-kdj="showKdj"
+            :show-dmi="showDmi"
+            :rsi-period="rsiPeriod"
+            :kdj-params="kdjParams"
+            :dmi-period="dmiPeriod"
             :rsi-rows="series"
             :buy-markers="selected.buys"
             :sell-markers="selected.sells || []"
@@ -444,7 +466,7 @@ async function save() {
               ><span
                 v-for="item in averageValues"
                 :key="item.period"
-                :style="{ color: AVERAGE_COLORS[item.period] }"
+                :style="{ color: item.color }"
                 >MA{{ item.period }} <b>{{ number(item.value) }}</b></span
               ></span
             >
@@ -471,16 +493,16 @@ async function save() {
           <div
             v-if="showVolume && bars.length"
             class="volume-legend"
-            :style="showRsi ? { bottom: '48%' } : undefined"
+            :style="legendOffset(18, showRsi, showKdj, showDmi)"
           >
             成交量 <b>{{ compact(bars[indicatorIndex]?.volume) }}</b>
           </div>
           <div
             v-if="showMacd && macdValue"
             class="macd-legend"
-            :style="showRsi ? { bottom: '32%' } : undefined"
+            :style="legendOffset(2, showRsi, showKdj, showDmi)"
           >
-            MACD
+            MACD({{ macdParams.join(",") }})
             <b>DIF {{ number(macdValue.dif, 3) }}</b>
             <b>DEA {{ number(macdValue.dea, 3) }}</b>
             <b :class="macdValue.hist >= 0 ? 'positive' : 'negative'">

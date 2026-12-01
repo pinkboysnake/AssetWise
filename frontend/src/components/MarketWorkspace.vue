@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 import {
   computed,
   markRaw,
@@ -63,6 +63,14 @@ import { compact, number, percentText, price, signed, ticker } from "../format";
 import { SYMBOL_NAMES as names, isValidSymbol, tradingViewChartUrl } from "../symbols";
 import { DEFAULT_THEME, THEME_OPTIONS } from "../theme";
 import { marketMetrics } from "../strategies";
+import {
+  INDICATOR_PARAM_BOUNDS,
+  clampParam,
+  computeMacd,
+  isDefaultIndicatorParams,
+  legendOffset,
+  normalizeIndicatorParams,
+} from "../chartLayout";
 import { loadReferenceRows, referenceRows } from "../referenceStore";
 
 const symbol = ref("^NDX");
@@ -169,6 +177,8 @@ const showAverage = ref(true);
 const showCrosshair = ref(true);
 const showMacd = ref(true);
 const showRsi = ref(false);
+const showKdj = ref(false);
+const showDmi = ref(false);
 const indicatorMenu = ref(null);
 const indicatorOpen = ref(false);
 const sidebar = ref(true);
@@ -193,6 +203,68 @@ function writeStorage(key, value) {
   try {
     localStorage.setItem(key, value);
   } catch {}
+}
+const INDICATOR_PARAMS_KEY = "assetwise.indicatorParams";
+const indicatorParams = ref(
+  normalizeIndicatorParams(readJsonStorage(INDICATOR_PARAMS_KEY, null)),
+);
+const indicatorParamsAreDefault = computed(() =>
+  isDefaultIndicatorParams(indicatorParams.value),
+);
+function saveIndicatorParams(next) {
+  indicatorParams.value = next;
+  if (isDefaultIndicatorParams(next)) {
+    try {
+      localStorage.removeItem(INDICATOR_PARAMS_KEY);
+    } catch {}
+  } else {
+    writeStorage(INDICATOR_PARAMS_KEY, JSON.stringify(next));
+  }
+}
+function parseInBounds(raw, [min, max]) {
+  const trimmed = String(raw ?? "").trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  return num >= min && num <= max ? num : null;
+}
+function previewSingleParam(key, event) {
+  const valid = parseInBounds(event.target.value, INDICATOR_PARAM_BOUNDS[key]);
+  if (valid !== null && valid !== indicatorParams.value[key])
+    saveIndicatorParams({ ...indicatorParams.value, [key]: valid });
+}
+function commitSingleParam(key, event) {
+  const nextVal = clampParam(
+    event.target.value,
+    INDICATOR_PARAM_BOUNDS[key],
+    indicatorParams.value[key],
+  );
+  saveIndicatorParams({ ...indicatorParams.value, [key]: nextVal });
+  event.target.value = String(nextVal);
+}
+function previewArrayParam(key, idx, event) {
+  const valid = parseInBounds(
+    event.target.value,
+    INDICATOR_PARAM_BOUNDS[key][idx],
+  );
+  if (valid !== null && valid !== indicatorParams.value[key][idx]) {
+    const nextArr = [...indicatorParams.value[key]];
+    nextArr[idx] = valid;
+    saveIndicatorParams({ ...indicatorParams.value, [key]: nextArr });
+  }
+}
+function commitArrayParam(key, idx, event) {
+  const nextVal = clampParam(
+    event.target.value,
+    INDICATOR_PARAM_BOUNDS[key][idx],
+    indicatorParams.value[key][idx],
+  );
+  const nextArr = [...indicatorParams.value[key]];
+  nextArr[idx] = nextVal;
+  saveIndicatorParams({ ...indicatorParams.value, [key]: nextArr });
+  event.target.value = String(nextVal);
+}
+function resetIndicatorParams() {
+  saveIndicatorParams(normalizeIndicatorParams());
 }
 const savedFavorites = readJsonStorage("assetwise.favorites", null);
 const favorites = ref(
@@ -656,33 +728,11 @@ const marketStats = computed(() => {
 const intervalName = computed(
   () => ({ D: "日线", W: "周线", M: "月线" })[interval.value],
 );
-const averageColors = { 20: "#e6b85c", 60: "#5288ff", 120: "#d96aa0" };
+const averageSlotColors = ["#e6b85c", "#5288ff", "#d96aa0"];
 const activeIndex = computed(() =>
   bars.value.findIndex((row) => row.date === activeBar.value?.date),
 );
-const macd = computed(() => {
-  const data = bars.value;
-  if (data.length < 35) return null;
-  const k12 = 2 / 13;
-  const k26 = 2 / 27;
-  const k9 = 2 / 10;
-  let e12 = 0;
-  let e26 = 0;
-  let dea = 0;
-  const dif = [];
-  const deaLine = [];
-  const hist = [];
-  data.forEach((bar, index) => {
-    e12 = index === 0 ? bar.close : bar.close * k12 + e12 * (1 - k12);
-    e26 = index === 0 ? bar.close : bar.close * k26 + e26 * (1 - k26);
-    const value = e12 - e26;
-    dea = index === 0 ? value : value * k9 + dea * (1 - k9);
-    dif.push(value);
-    deaLine.push(dea);
-    hist.push((value - dea) * 2);
-  });
-  return { dif, dea: deaLine, hist };
-});
+const macd = computed(() => computeMacd(bars.value, indicatorParams.value.macd));
 const activeMacd = computed(() => {
   const data = macd.value;
   const index = activeIndex.value;
@@ -697,17 +747,25 @@ const movingAverages = computed(() => {
   const index = activeIndex.value;
   if (index < 0) return [];
   const closes = bars.value.map((row) => row.close);
-  return [20, 60, 120].map((period) => {
-    const start = index - period + 1;
-    const slice = closes.slice(Math.max(0, start), index + 1);
-    return {
+  const seen = new Set();
+  return indicatorParams.value.ma
+    .map((period, slot) => ({
       period,
-      value:
-        slice.length === period
-          ? slice.reduce((sum, value) => sum + value, 0) / period
-          : null,
-    };
-  });
+      color: averageSlotColors[slot] || "#8c96a5",
+    }))
+    .filter(({ period }) => !seen.has(period) && seen.add(period))
+    .map(({ period, color }) => {
+      const start = index - period + 1;
+      const slice = closes.slice(Math.max(0, start), index + 1);
+      return {
+        period,
+        color,
+        value:
+          slice.length === period
+            ? slice.reduce((sum, value) => sum + value, 0) / period
+            : null,
+      };
+    });
 });
 
 function storeQuote(value, data) {
@@ -1249,26 +1307,140 @@ onUnmounted(() => {
           role="group"
           aria-label="指标"
         >
-          <label class="indicator-option">
-            <input v-model="showAverage" type="checkbox" /><TrendingUp
-              :size="15"
-            />MA(20,60,120)
-          </label>
-          <label class="indicator-option">
-            <input v-model="showVolume" type="checkbox" /><BarChart3
-              :size="15"
-            />成交量
-          </label>
-          <label class="indicator-option">
-            <input v-model="showMacd" type="checkbox" /><Activity
-              :size="15"
-            />MACD(12,26,9)
-          </label>
-          <label class="indicator-option">
-            <input v-model="showRsi" type="checkbox" /><Activity
-              :size="15"
-            />RSI(14) 相对强弱指数
-          </label>
+          <div class="indicator-row">
+            <label class="indicator-option">
+              <input v-model="showAverage" type="checkbox" /><TrendingUp
+                :size="15"
+              />MA({{ indicatorParams.ma.join(",") }})
+            </label>
+            <div class="indicator-params" aria-label="MA 参数">
+              <input
+                v-for="(_, idx) in indicatorParams.ma"
+                :key="`ma-${idx}`"
+                class="indicator-param-input"
+                type="number"
+                inputmode="numeric"
+                :min="INDICATOR_PARAM_BOUNDS.ma[idx][0]"
+                :max="INDICATOR_PARAM_BOUNDS.ma[idx][1]"
+                :aria-label="`MA 周期 ${idx + 1}`"
+                :title="`MA 周期 ${idx + 1} (${INDICATOR_PARAM_BOUNDS.ma[idx][0]}–${INDICATOR_PARAM_BOUNDS.ma[idx][1]})`"
+                :value="indicatorParams.ma[idx]"
+                @input="previewArrayParam('ma', idx, $event)"
+                @change="commitArrayParam('ma', idx, $event)"
+                @blur="commitArrayParam('ma', idx, $event)"
+              />
+            </div>
+          </div>
+          <div class="indicator-row">
+            <label class="indicator-option">
+              <input v-model="showVolume" type="checkbox" /><BarChart3
+                :size="15"
+              />成交量
+            </label>
+          </div>
+          <div class="indicator-row">
+            <label class="indicator-option">
+              <input v-model="showMacd" type="checkbox" /><Activity
+                :size="15"
+              />MACD({{ indicatorParams.macd.join(",") }})
+            </label>
+            <div class="indicator-params" aria-label="MACD 参数">
+              <input
+                v-for="(label, idx) in ['快线', '慢线', '信号']"
+                :key="`macd-${idx}`"
+                class="indicator-param-input"
+                type="number"
+                inputmode="numeric"
+                :min="INDICATOR_PARAM_BOUNDS.macd[idx][0]"
+                :max="INDICATOR_PARAM_BOUNDS.macd[idx][1]"
+                :aria-label="`MACD ${label}周期`"
+                :title="`MACD ${label}周期 (${INDICATOR_PARAM_BOUNDS.macd[idx][0]}–${INDICATOR_PARAM_BOUNDS.macd[idx][1]})`"
+                :value="indicatorParams.macd[idx]"
+                @input="previewArrayParam('macd', idx, $event)"
+                @change="commitArrayParam('macd', idx, $event)"
+                @blur="commitArrayParam('macd', idx, $event)"
+              />
+            </div>
+          </div>
+          <div class="indicator-row">
+            <label class="indicator-option">
+              <input v-model="showRsi" type="checkbox" /><Activity
+                :size="15"
+              />RSI({{ indicatorParams.rsi }}) 相对强弱指数
+            </label>
+            <div class="indicator-params" aria-label="RSI 参数">
+              <input
+                class="indicator-param-input"
+                type="number"
+                inputmode="numeric"
+                :min="INDICATOR_PARAM_BOUNDS.rsi[0]"
+                :max="INDICATOR_PARAM_BOUNDS.rsi[1]"
+                aria-label="RSI 周期"
+                :title="`RSI 周期 (${INDICATOR_PARAM_BOUNDS.rsi[0]}–${INDICATOR_PARAM_BOUNDS.rsi[1]})`"
+                :value="indicatorParams.rsi"
+                @input="previewSingleParam('rsi', $event)"
+                @change="commitSingleParam('rsi', $event)"
+                @blur="commitSingleParam('rsi', $event)"
+              />
+            </div>
+          </div>
+          <div class="indicator-row">
+            <label class="indicator-option">
+              <input v-model="showKdj" type="checkbox" /><Activity
+                :size="15"
+              />KDJ({{ indicatorParams.kdj.join(",") }}) 随机指标
+            </label>
+            <div class="indicator-params" aria-label="KDJ 参数">
+              <input
+                v-for="(label, idx) in ['N', 'M1', 'M2']"
+                :key="`kdj-${idx}`"
+                class="indicator-param-input"
+                type="number"
+                inputmode="numeric"
+                :min="INDICATOR_PARAM_BOUNDS.kdj[idx][0]"
+                :max="INDICATOR_PARAM_BOUNDS.kdj[idx][1]"
+                :aria-label="`KDJ ${label} 参数`"
+                :title="`KDJ ${label} (${INDICATOR_PARAM_BOUNDS.kdj[idx][0]}–${INDICATOR_PARAM_BOUNDS.kdj[idx][1]})`"
+                :value="indicatorParams.kdj[idx]"
+                @input="previewArrayParam('kdj', idx, $event)"
+                @change="commitArrayParam('kdj', idx, $event)"
+                @blur="commitArrayParam('kdj', idx, $event)"
+              />
+            </div>
+          </div>
+          <div class="indicator-row">
+            <label class="indicator-option">
+              <input v-model="showDmi" type="checkbox" /><Activity
+                :size="15"
+              />DMI({{ indicatorParams.dmi }}) 趋向指标
+            </label>
+            <div class="indicator-params" aria-label="DMI 参数">
+              <input
+                class="indicator-param-input"
+                type="number"
+                inputmode="numeric"
+                :min="INDICATOR_PARAM_BOUNDS.dmi[0]"
+                :max="INDICATOR_PARAM_BOUNDS.dmi[1]"
+                aria-label="DMI 周期"
+                :title="`DMI 周期 (${INDICATOR_PARAM_BOUNDS.dmi[0]}–${INDICATOR_PARAM_BOUNDS.dmi[1]})`"
+                :value="indicatorParams.dmi"
+                @input="previewSingleParam('dmi', $event)"
+                @change="commitSingleParam('dmi', $event)"
+                @blur="commitSingleParam('dmi', $event)"
+              />
+            </div>
+          </div>
+          <div class="indicator-panel-footer">
+            <span>参数仅作用于图表显示</span>
+            <button
+              type="button"
+              class="indicator-reset-button"
+              :disabled="indicatorParamsAreDefault"
+              @click="resetIndicatorParams"
+            >
+              恢复默认
+            </button>
+          </div>
         </div>
       </div>
       <div class="toolbar-spacer"></div>
@@ -1458,7 +1630,7 @@ onUnmounted(() => {
                 v-for="item in movingAverages"
                 :key="item.period"
                 class="average-label"
-                :style="{ color: averageColors[item.period] }"
+                :style="{ color: item.color }"
                 >MA{{ item.period }} <b>{{ number(item.value) }}</b></span
               ></template
             >
@@ -1470,11 +1642,16 @@ onUnmounted(() => {
               :interval="interval"
               :show-volume="showVolume"
               :show-average="showAverage"
-              :average-periods="[20, 60, 120]"
+              :average-periods="indicatorParams.ma"
               :show-crosshair="showCrosshair"
               :show-macd="showMacd"
               :macd="macd"
               :show-rsi="showRsi"
+              :show-kdj="showKdj"
+              :show-dmi="showDmi"
+              :rsi-period="indicatorParams.rsi"
+              :kdj-params="indicatorParams.kdj"
+              :dmi-period="indicatorParams.dmi"
               :rsi-rows="strategyRows"
               :theme="theme"
               :measure-mode="measureMode"
@@ -1510,16 +1687,16 @@ onUnmounted(() => {
             <div
               v-if="showVolume && bars.length"
               class="volume-legend"
-              :style="showRsi ? { bottom: '48%' } : undefined"
+              :style="legendOffset(18, showRsi, showKdj, showDmi)"
             >
               成交量 <b>{{ compact(activeBar?.volume) }}</b>
             </div>
             <div
               v-if="showMacd && bars.length && activeMacd"
               class="macd-legend"
-              :style="showRsi ? { bottom: '32%' } : undefined"
+              :style="legendOffset(2, showRsi, showKdj, showDmi)"
             >
-              MACD
+              MACD({{ indicatorParams.macd.join(",") }})
               <b>DIF {{ number(activeMacd.dif, 3) }}</b>
               <b>DEA {{ number(activeMacd.dea, 3) }}</b>
               <b :class="activeMacd.hist >= 0 ? 'positive' : 'negative'">
@@ -1573,6 +1750,13 @@ onUnmounted(() => {
           :show-macd="showMacd"
           :macd="macd"
           :show-rsi="showRsi"
+          :show-kdj="showKdj"
+          :show-dmi="showDmi"
+          :average-periods="indicatorParams.ma"
+          :macd-params="indicatorParams.macd"
+          :rsi-period="indicatorParams.rsi"
+          :kdj-params="indicatorParams.kdj"
+          :dmi-period="indicatorParams.dmi"
           :interval-name="intervalName"
           :active-name="strategyName"
           @select="strategyName = $event"

@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { describeStrategy } from "../src/strategyDescriptions.js";
 import {
   FEE_RATE,
+  adx,
   backtestable,
   buildStrategies,
+  dmiForBars,
+  kdj,
   marketMetrics,
   pairBenchmark,
   payoffRatio,
@@ -30,6 +33,52 @@ test("RSI uses a 14-change seed followed by Wilder smoothing without future pric
   assert.equal(rsi(Array.from({ length: 15 }, (_, i) => i + 1))[14], 100);
   assert.equal(rsi(Array.from({ length: 15 }, (_, i) => 15 - i))[14], 0);
   assert.equal(rsi(Array(15).fill(100))[14], 100);
+});
+
+test("KDJ(9,3,3) seeds K/D at 50, smooths RSV by 1/3 and keeps a warmup gap", () => {
+  const bars = Array.from({ length: 10 }, (_, i) => ({
+    high: 11 + i, low: 9 + i, close: 10 + i,
+  }));
+  const { k, d, j } = kdj(bars);
+  assert.deepEqual(k.slice(0, 8), Array(8).fill(null));
+  assert.deepEqual(j.slice(0, 8), Array(8).fill(null));
+  // RSV = (18 − 9) / (19 − 9) = 90
+  assert.ok(Math.abs(k[8] - 190 / 3) < 1e-9);
+  assert.ok(Math.abs(d[8] - 490 / 9) < 1e-9);
+  assert.ok(Math.abs(j[8] - (3 * k[8] - 2 * d[8])) < 1e-9);
+  assert.ok(Math.abs(k[9] - 650 / 9) < 1e-9);
+  assert.ok(Math.abs(d[9] - 1630 / 27) < 1e-9);
+  assert.ok(j[9] > 95, "J amplifies K above D");
+  assert.deepEqual(kdj(bars.slice(0, 9)).k, k.slice(0, 9));
+  const flat = kdj(Array(9).fill({ high: 5, low: 5, close: 5 }));
+  assert.deepEqual([flat.k[8], flat.d[8], flat.j[8]], [50, 50, 50]);
+  assert.deepEqual(kdj([]), { k: [], d: [], j: [] });
+});
+
+test("chart DMI follows the daily ADX strategy series and maps weekly bars to their last session", () => {
+  const rows = Array.from({ length: 60 }, (_, i) => {
+    const close = 100 + Math.sin(i / 4) * 8 + i * 0.3;
+    return {
+      date: new Date(Date.UTC(2022, 0, 3 + i)).toISOString().slice(0, 10),
+      high: close + 1 + (i % 3) * 0.4,
+      low: close - 1 - (i % 2) * 0.5,
+      close,
+    };
+  });
+  const daily = adx(rows);
+  assert.deepEqual(daily.plus.slice(0, 14), Array(14).fill(null));
+  assert.ok(Number.isFinite(daily.plus[14]));
+  assert.deepEqual(daily.value.slice(0, 27), Array(27).fill(null));
+  assert.ok(Number.isFinite(daily.value[27]));
+  const windowed = dmiForBars(rows.slice(30), rows);
+  assert.deepEqual(windowed.value, daily.value.slice(30));
+  assert.deepEqual(windowed.plus, daily.plus.slice(30));
+  const weekly = [rows[7], rows[14], rows[21]].map((row) => ({ date: row.date }));
+  assert.deepEqual(dmiForBars(weekly, rows).minus, [
+    daily.minus[13],
+    daily.minus[20],
+    daily.minus[59],
+  ]);
 });
 
 test("chart RSI follows the full daily history used by strategy signals", () => {

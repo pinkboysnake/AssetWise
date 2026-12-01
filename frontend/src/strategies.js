@@ -320,7 +320,11 @@ export function rsi(closes, n = 14) {
 
 // 策略信号基于完整日线历史的 RSI；周/月线或短区间图表需沿用同一口径，否则 RSI 与买卖标记对不上
 export function rsiForBars(bars, dailyRows, n = 14) {
-  const daily = rsi(dailyRows.map((row) => row.close), n);
+  return alignDaily(bars, dailyRows, rsi(dailyRows.map((row) => row.close), n));
+}
+
+// 周/月 K 线取该周期最后一个交易日的日线值
+function alignDaily(bars, dailyRows, daily) {
   const out = new Array(bars.length).fill(null);
   let j = 0;
   for (let i = 0; i < bars.length; i++) {
@@ -335,7 +339,43 @@ export function rsiForBars(bars, dailyRows, n = 14) {
   return out;
 }
 
-function adx(series, n = 14) {
+// 图表 DMI 与“ADX趋势跟踪”策略同口径：完整日线历史、Wilder 平滑
+export function dmiForBars(bars, dailyRows, n = 14) {
+  const { plus, minus, value } = adx(dailyRows, n);
+  return {
+    plus: alignDaily(bars, dailyRows, plus),
+    minus: alignDaily(bars, dailyRows, minus),
+    value: alignDaily(bars, dailyRows, value),
+  };
+}
+
+// KDJ：RSV = (C − LLV(L,n)) / (HHV(H,n) − LLV(L,n)) × 100，K、D 以 50 为初值按 SMA(x,m,1) 平滑，J = 3K − 2D；
+// 区间最高价等于最低价时 RSV 取中性值 50
+export function kdj(bars, n = 9, m1 = 3, m2 = 3) {
+  const k = new Array(bars.length).fill(null);
+  const d = new Array(bars.length).fill(null);
+  const j = new Array(bars.length).fill(null);
+  let prevK = 50;
+  let prevD = 50;
+  for (let i = n - 1; i < bars.length; i++) {
+    let high = -Infinity;
+    let low = Infinity;
+    for (let t = i - n + 1; t <= i; t++) {
+      high = Math.max(high, bars[t].high);
+      low = Math.min(low, bars[t].low);
+    }
+    const rsv = high === low ? 50 : ((bars[i].close - low) / (high - low)) * 100;
+    prevK = ((m1 - 1) * prevK + rsv) / m1;
+    prevD = ((m2 - 1) * prevD + prevK) / m2;
+    k[i] = prevK;
+    d[i] = prevD;
+    j[i] = 3 * prevK - 2 * prevD;
+  }
+  return { k, d, j };
+}
+
+// DMI：+DI、−DI 与 ADX 均为 Wilder 平滑；ADX 需 2n 根 K 线预热
+export function adx(series, n = 14) {
   const length = series.length;
   const plus = new Array(length).fill(null);
   const minus = new Array(length).fill(null);

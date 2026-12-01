@@ -52,11 +52,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .market-workspace button.selected { color: var(--accent); background: var(--accent-soft); }
 .tool-button { height: 30px; padding: 0 9px; display: inline-flex; align-items: center; gap: 7px; color: var(--muted); border-radius: 4px; white-space: nowrap; }
 .indicator-menu { position: relative; }
-.indicator-panel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 170px; padding: 5px; display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 24px #0004; }
-.indicator-option { height: 30px; padding: 0 8px; display: flex; align-items: center; gap: 8px; border-radius: 4px; color: var(--text); white-space: nowrap; cursor: pointer; }
-.indicator-option:hover { background: var(--hover); }
-.indicator-option svg { color: var(--muted); }
+.indicator-panel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 268px; max-width: calc(100vw - 24px); padding: 6px; display: flex; flex-direction: column; gap: 3px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 24px #0004; }
+.indicator-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-radius: 4px; padding-right: 4px; }
+.indicator-row:hover { background: var(--hover); }
+.indicator-option { flex: 1; min-width: 0; height: 30px; padding: 0 8px; display: flex; align-items: center; gap: 8px; border-radius: 4px; color: var(--text); white-space: nowrap; cursor: pointer; }
+.indicator-option svg { flex-shrink: 0; color: var(--muted); }
 .indicator-option input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.indicator-params { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.indicator-param-input { width: 42px; height: 23px; padding: 0 3px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font: 11px 'IBM Plex Mono', monospace; text-align: center; }
+.indicator-param-input:focus { outline: none; border-color: var(--accent); }
+.indicator-panel-footer { margin-top: 3px; padding: 5px 6px 2px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.indicator-reset-button { padding: 2px 7px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--accent); font-size: 11px; cursor: pointer; }
+.indicator-reset-button:hover:not(:disabled) { background: var(--accent-soft); }
+.indicator-reset-button:disabled { opacity: .45; cursor: default; }
 .toolbar-spacer { flex: 1; }
 .workspace-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 49px minmax(0, 1fr) var(--sidebar-w, 302px); }
 .workspace-body.sidebar-hidden { grid-template-columns: 49px minmax(0, 1fr); position: relative; }

@@ -6,7 +6,16 @@ import { compileScript, parse } from "@vue/compiler-sfc";
 import { computed, createSSRApp, markRaw, nextTick, reactive, ref, watch } from "vue";
 import { renderToString } from "@vue/server-renderer";
 import { barTime, number, percentText } from "../src/format.js";
-import { cleanRows, marketMetrics, rsi } from "../src/strategies.js";
+import { adx, cleanRows, kdj, marketMetrics, rsi } from "../src/strategies.js";
+import {
+  DEFAULT_INDICATOR_PARAMS,
+  computeMacd,
+  isDefaultIndicatorParams,
+  legendOffset,
+  normalizeIndicatorParams,
+  oscillatorBand,
+  oscillatorHeight,
+} from "../src/chartLayout.js";
 import { describeStrategy } from "../src/strategyDescriptions.js";
 import { createTradeMarkers } from "../src/tradeMarkers.js";
 
@@ -42,19 +51,39 @@ test("RSI chart data retains warmup gaps, clears on disable, and reserves a sepa
     new URL("../src/components/CandleChart.vue", import.meta.url), "utf8",
   ));
   const parsed = compileScript(candle, { id: "rsi-chart-test" });
-  const names = new Set(["paneBottom", "applyScaleMargins", "updateRsi"]);
+  const names = new Set(["paneBottom", "bandOffsets", "applyScaleMargins", "updateRsi", "updateKdj", "updateDmi"]);
   const code = parsed.scriptSetupAst.filter(node =>
     node.type === "FunctionDeclaration" && names.has(node.id.name),
   ).map(node => candle.scriptSetup.content.slice(node.start, node.end)).join("\n");
   const margins = {};
   let points;
+  const kdjPoints = {};
+  const kdjSeries = key => ({ setData: data => { kdjPoints[key] = data; } });
+  const dmiPoints = {};
+  const dmiSeries = key => ({ setData: data => { dmiPoints[key] = data; } });
   const state = {
-    props: { showVolume: true, showMacd: true, showRsi: false, bars: [] },
+    oscillatorBand,
+    oscillatorHeight,
+    props: { showVolume: true, showMacd: true, showRsi: false, showKdj: false, showDmi: false, bars: [] },
     rsiValues: { value: [] },
+    kdjValues: { value: { k: [], d: [], j: [] } },
+    dmiValues: { value: { plus: [], minus: [], value: [] } },
     chart: { priceScale: key => ({ applyOptions: options => { margins[key] = options; } }) },
     rsiLine: {
       setData: data => { points = data; },
       priceScale: () => ({ applyOptions: options => { margins.rsi = options; } }),
+    },
+    kdjK: {
+      ...kdjSeries("k"),
+      priceScale: () => ({ applyOptions: options => { margins.kdj = options; } }),
+    },
+    kdjD: kdjSeries("d"),
+    kdjJ: kdjSeries("j"),
+    dmiPlus: dmiSeries("plus"),
+    dmiMinus: dmiSeries("minus"),
+    dmiAdx: {
+      ...dmiSeries("adx"),
+      priceScale: () => ({ applyOptions: options => { margins.dmi = options; } }),
     },
   };
   vm.createContext(state);
@@ -88,11 +117,127 @@ test("RSI chart data retains warmup gaps, clears on disable, and reserves a sepa
   assert.equal(points.length, 0);
   assert.equal(margins.macd.scaleMargins.bottom, 0);
   assert.equal(margins.right.scaleMargins.bottom, 0.35);
+  state.props.showKdj = true;
+  state.props.bars = Array.from({ length: 10 }, (_, i) =>
+    bar(`2026-11-${String(i + 1).padStart(2, "0")}`, 100 + i));
+  state.kdjValues.value = kdj(state.props.bars);
+  state.updateKdj();
+  state.applyScaleMargins();
+  assert.equal(kdjPoints.j.length, 10);
+  assert.ok(kdjPoints.k.slice(0, 8).every(point => !("value" in point)));
+  assert.equal(kdjPoints.d[9].value, state.kdjValues.value.d[9]);
+  assert.ok(1 - margins.kdj.scaleMargins.top - margins.kdj.scaleMargins.bottom >= 0.25);
+  state.props.showRsi = true;
+  state.applyScaleMargins();
+  assert.ok(Math.abs(margins.right.scaleMargins.bottom - 0.75) < 1e-12);
+  assert.ok(1 - margins.macd.scaleMargins.bottom < margins.rsi.scaleMargins.top);
+  assert.ok(1 - margins.rsi.scaleMargins.bottom < margins.kdj.scaleMargins.top, "KDJ sits below RSI");
+  assert.deepEqual(legendOffset(2, true, true), { bottom: "42%" });
+  assert.deepEqual(legendOffset(18, true, false), { bottom: "48%" });
+  assert.equal(legendOffset(18, false, false), undefined);
+  state.props.showDmi = true;
+  state.props.bars = Array.from({ length: 30 }, (_, i) =>
+    bar(`2026-11-${String(i + 1).padStart(2, "0")}`, 100 + i));
+  state.dmiValues.value = adx(state.props.bars);
+  state.updateDmi();
+  state.applyScaleMargins();
+  assert.equal(dmiPoints.adx.length, 30);
+  assert.ok(dmiPoints.plus.slice(0, 14).every(point => !("value" in point)));
+  assert.ok(dmiPoints.adx.slice(0, 27).every(point => !("value" in point)));
+  assert.equal(dmiPoints.adx[29].value, state.dmiValues.value.value[29]);
+  assert.ok(Math.abs(margins.right.scaleMargins.bottom - 0.8) < 1e-12);
+  assert.ok(1 - margins.macd.scaleMargins.bottom < margins.dmi.scaleMargins.top);
+  assert.ok(1 - margins.dmi.scaleMargins.bottom < margins.rsi.scaleMargins.top, "DMI sits above RSI");
+  assert.ok(1 - margins.rsi.scaleMargins.bottom < margins.kdj.scaleMargins.top);
+  assert.deepEqual(legendOffset(2, true, true, true), { bottom: "47%" });
+  state.props.showRsi = false;
+  state.props.showKdj = false;
+  state.applyScaleMargins();
+  assert.ok(Math.abs(margins.dmi.scaleMargins.top - 0.72) < 1e-12);
+  assert.ok(Math.abs(margins.dmi.scaleMargins.bottom - 0.03) < 1e-12);
+  state.props.showDmi = false;
+  state.updateDmi();
+  assert.deepEqual(Object.values(dmiPoints).map(data => data.length), [0, 0, 0]);
+  state.props.showKdj = true;
+  state.props.showRsi = true;
+  state.props.showKdj = false;
+  state.updateKdj();
+  assert.deepEqual(Object.values(kdjPoints).map(data => data.length), [0, 0, 0]);
+  assert.match(descriptor.template.content, /v-model="showKdj"/);
+  assert.match(descriptor.template.content, /<CandleChart[\s\S]*?:show-kdj="showKdj"/);
+  assert.match(descriptor.template.content, /<StrategyView[\s\S]*?:show-kdj="showKdj"/);
+  assert.match(descriptor.template.content, /v-model="showDmi"/);
+  assert.match(descriptor.template.content, /<CandleChart[\s\S]*?:show-dmi="showDmi"/);
+  assert.match(descriptor.template.content, /<StrategyView[\s\S]*?:show-dmi="showDmi"/);
   assert.match(descriptor.template.content, /v-model="showRsi"/);
   assert.match(descriptor.template.content, /<CandleChart[\s\S]*?:show-rsi="showRsi"/);
   assert.match(descriptor.template.content, /<StrategyView[\s\S]*?:show-rsi="showRsi"/);
   const strategy = readFileSync(new URL("../src/components/StrategyView.vue", import.meta.url), "utf8");
   assert.match(strategy, /<CandleChart[\s\S]*?:show-rsi="showRsi"/);
+  assert.match(strategy, /<CandleChart[\s\S]*?:show-kdj="showKdj"/);
+  assert.match(strategy, /<CandleChart[\s\S]*?:show-dmi="showDmi"/);
+});
+
+test("indicator parameters normalize within bounds, update MACD/chart series, and support reset", () => {
+  assert.deepEqual(normalizeIndicatorParams(), DEFAULT_INDICATOR_PARAMS);
+  assert.equal(isDefaultIndicatorParams(DEFAULT_INDICATOR_PARAMS), true);
+
+  const custom = normalizeIndicatorParams({
+    ma: ["5", 9999, "abc"],
+    macd: [0, "400", 5],
+    rsi: 1,
+    kdj: ["14", 0, 150],
+    dmi: "7.8",
+  });
+  assert.deepEqual(custom, {
+    ma: [5, 500, 120],
+    macd: [1, 300, 5],
+    rsi: 2,
+    kdj: [14, 1, 100],
+    dmi: 8,
+  });
+  assert.equal(isDefaultIndicatorParams(custom), false);
+
+  const bars = Array.from({ length: 20 }, (_, i) =>
+    bar(`2026-11-${String(i + 1).padStart(2, "0")}`, 100 + i * 2),
+  );
+  assert.equal(computeMacd(bars, [12, 26, 9]), null);
+  const fastMacd = computeMacd(bars, [5, 10, 4]);
+  assert.equal(fastMacd.dif.length, 20);
+  assert.ok(fastMacd.dif[19] > 0);
+
+  const { descriptor: candle } = parse(
+    readFileSync(new URL("../src/components/CandleChart.vue", import.meta.url), "utf8"),
+  );
+  const parsed = compileScript(candle, { id: "macd-update-test" });
+  const updateMacdCode = parsed.scriptSetupAst
+    .filter(node => node.type === "FunctionDeclaration" && node.id.name === "updateMacd")
+    .map(node => candle.scriptSetup.content.slice(node.start, node.end))
+    .join("\n");
+  const macdData = {};
+  const macdState = {
+    props: { bars, macd: fastMacd, theme: "comfort" },
+    themePalette: () => ({ green: "#236b55", red: "#a64545" }),
+    macdHist: { setData: data => { macdData.hist = data; } },
+    macdDif: { setData: data => { macdData.dif = data; } },
+    macdDea: { setData: data => { macdData.dea = data; } },
+  };
+  vm.runInNewContext(`${updateMacdCode}; updateMacd()`, macdState);
+  assert.equal(macdData.dif.length, 20);
+  macdState.props.macd = null;
+  vm.runInNewContext(`${updateMacdCode}; updateMacd()`, macdState);
+  assert.deepEqual(Object.values(macdData).map(data => data.length), [0, 0, 0]);
+
+  assert.match(descriptor.template.content, /:average-periods="indicatorParams\.ma"/);
+  assert.match(descriptor.template.content, /:rsi-period="indicatorParams\.rsi"/);
+  assert.match(descriptor.template.content, /:kdj-params="indicatorParams\.kdj"/);
+  assert.match(descriptor.template.content, /:dmi-period="indicatorParams\.dmi"/);
+  assert.match(descriptor.template.content, /<StrategyView[\s\S]*?:macd-params="indicatorParams\.macd"/);
+  const strategy = readFileSync(new URL("../src/components/StrategyView.vue", import.meta.url), "utf8");
+  assert.match(strategy, /<CandleChart[\s\S]*?:average-periods="averagePeriods"/);
+  assert.match(strategy, /<CandleChart[\s\S]*?:rsi-period="rsiPeriod"/);
+  assert.match(strategy, /<CandleChart[\s\S]*?:kdj-params="kdjParams"/);
+  assert.match(strategy, /<CandleChart[\s\S]*?:dmi-period="dmiPeriod"/);
 });
 
 test("strategy chart markers stay on their dates and sit outside candles for readability", () => {
@@ -1367,6 +1512,7 @@ test("twenty-year daily history can fit the full chart viewport", () => {
     .join("\n");
   const options = vm.runInNewContext(`${chartFunctions}; colors()`, {
     props: {},
+    oscillatorHeight,
     themePalette: () => ({}),
     ColorType: { Solid: "solid" },
     CrosshairMode: { Normal: 0 },
