@@ -906,6 +906,33 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         for symbol in ("../INVALID", "^", "", "A" * 17, "AAPL MSFT", "^^NDX"):
             self.assertFalse(_valid_symbol(symbol), symbol)
 
+    async def test_fed_rates_parses_single_target_and_range_and_caches(self):
+        from app import treasury
+
+        csv_sample = (
+            "observation_date,DFEDTARU,DFEDTARL,DFEDTAR,DFF\n"
+            "2008-12-15,,,1.0000,0.18\n"
+            "2008-12-16,0.25,0.00,,0.17\n"
+            "2026-12-01,4.00,3.75,,3.88\n"
+            "2026-12-02,4.00,3.75,,\n"
+        )
+        parsed = treasury._parse_fed_csv(csv_sample, "2008-12-15")
+        self.assertEqual(len(parsed["series"]), 4)
+        self.assertEqual(parsed["series"][0]["value"], 1.0)
+        self.assertEqual(parsed["series"][0]["lower"], 1.0)
+        self.assertEqual(parsed["series"][1]["lower"], 0.0)
+        self.assertEqual(parsed["series"][1]["upper"], 0.25)
+        self.assertEqual(parsed["current"]["value"], 4.0)
+        self.assertEqual(parsed["current"]["effective"], 3.88)
+        self.assertEqual(parsed["current"]["effective_date"], "2026-12-01")
+
+        treasury._fed_cache = {"at": 0.0, "data": None}
+        with patch.object(treasury, "_download_fed_rates", AsyncMock(return_value=parsed)) as downloader:
+            first = await treasury.get_fed_rates()
+            second = await treasury.get_fed_rates()
+        self.assertEqual(first, second)
+        self.assertEqual(downloader.await_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

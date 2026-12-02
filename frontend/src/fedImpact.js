@@ -1,99 +1,150 @@
-import { correlationResult } from "./correlations.js";
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-// FOMC statement dates (US Eastern), not the rate implementation dates.
-export const rateDecisions = [
-  ["2026-09-16", 25, "3.75–4.00"],
-  ["2025-12-10", -25, "3.50–3.75"],
-  ["2025-10-29", -25, "3.75–4.00"],
-  ["2025-09-17", -25, "4.00–4.25"],
-  ["2024-12-18", -25, "4.25–4.50"],
-  ["2024-11-07", -25, "4.50–4.75"],
-  ["2024-09-18", -50, "4.75–5.00"],
-  ["2023-07-26", 25, "5.25–5.50"],
-  ["2023-05-03", 25, "5.00–5.25"],
-  ["2023-03-22", 25, "4.75–5.00"],
-  ["2023-02-01", 25, "4.50–4.75"],
-  ["2022-12-14", 50, "4.25–4.50"],
-  ["2022-11-02", 75, "3.75–4.00"],
-  ["2022-09-21", 75, "3.00–3.25"],
-  ["2022-07-27", 75, "2.25–2.50"],
-  ["2022-06-15", 75, "1.50–1.75"],
-  ["2022-05-04", 50, "0.75–1.00"],
-  ["2022-03-16", 25, "0.25–0.50"],
-].map(([date, bp, range]) => ({ date, bp, range }));
-
-export const impactWindows = [
-  { label: "决议前 5 日", from: -6, to: -1 },
-  { label: "决议当日", from: -1, to: 0 },
-  { label: "决议后 5 日", from: 0, to: 5 },
-  { label: "决议后 20 日", from: 0, to: 20 },
+export const FED_ASSETS = [
+  { symbol: "^NDX", name: "纳斯达克100", short: "NAS100", unit: "点" },
+  { symbol: "^GSPC", name: "标普500", short: "S&P 500", unit: "点" },
+  { symbol: "GLD", name: "黄金", short: "GLD", unit: "USD" },
+  { symbol: "DX-Y.NYB", name: "美元指数", short: "DXY", unit: "点" },
+  { symbol: "BTC-USD", name: "比特币", short: "BTC", unit: "USD" },
 ];
 
-export function decisionReturns(history, date) {
-  const prices = new Map(history.map(row => [row.date, row.close]));
-  const dates = [...prices.keys()].sort();
-  return returnsAt(prices, dates, date);
+export const FED_PERIODS = [
+  { years: 1, label: "1年" },
+  { years: 3, label: "3年" },
+  { years: 5, label: "5年" },
+  { years: 10, label: "10年" },
+  { years: 20, label: "20年" },
+];
+
+export function shiftYearsISO(dateStr, years) {
+  const date = new Date(`${dateStr}T00:00:00Z`);
+  date.setUTCFullYear(date.getUTCFullYear() - years);
+  return date.toISOString().slice(0, 10);
 }
 
-function returnsAt(prices, dates, date) {
-  const index = dates.indexOf(date);
-  return impactWindows.map(({ from, to }) => {
-    if (index < 0) return null;
-    const start = dates[index + from], end = dates[index + to];
-    const a = prices.get(start), b = prices.get(end);
-    if (![a, b].every(p => Number.isFinite(p) && p > 0)) return null;
-    return { start, end, change: b / a - 1 };
-  });
+export function formatTargetRange(rate) {
+  if (!rate || !Number.isFinite(rate.value)) return "—";
+  if (
+    Number.isFinite(rate.lower) &&
+    Number.isFinite(rate.upper) &&
+    Math.abs(rate.upper - rate.lower) > 1e-6
+  ) {
+    return `${rate.lower.toFixed(2)}%–${rate.upper.toFixed(2)}%`;
+  }
+  return `${rate.value.toFixed(2)}%`;
 }
 
-export function policyCorrelations(history, symbols, cutoff, decisions = rateDecisions) {
-  return symbols.map(symbol => {
-    const prices = new Map((history[symbol] ?? []).map(row => [row.date, row.close]));
-    const dates = [...prices.keys()].sort();
-    const windows = impactWindows.map(() => []);
-    for (const { date, bp } of decisions) {
-      if (date > cutoff) continue;
-      returnsAt(prices, dates, date).forEach((value, i) => {
-        if (value && value.end <= cutoff)
-          windows[i].push({ x: bp, y: value.change });
+function cleanPrices(rows) {
+  const byDate = new Map();
+  for (const row of rows || []) {
+    if (row && ISO_DATE.test(row.date) && Number.isFinite(row.close) && row.close > 0) {
+      byDate.set(row.date, { date: row.date, close: row.close });
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function cleanRates(rows) {
+  const byDate = new Map();
+  for (const row of rows || []) {
+    if (row && ISO_DATE.test(row.date) && Number.isFinite(row.value)) {
+      byDate.set(row.date, {
+        date: row.date,
+        value: row.value,
+        lower: Number.isFinite(row.lower) ? row.lower : row.value,
+        upper: Number.isFinite(row.upper) ? row.upper : row.value,
+        effective: Number.isFinite(row.effective) ? row.effective : null,
       });
     }
-    return windows.map(points => correlationResult(points, "调息幅度或收益率无变化"));
-  });
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export function eventAssetCorrelations(days, symbols) {
-  return symbols.map((_, i) => symbols.map((_, j) => {
-    const points = [];
-    for (const day of days) {
-      const x = day.daily[i], y = day.daily[j];
-      if (Number.isFinite(x) && Number.isFinite(y)) points.push({ x, y });
+export function buildFedDualSeries(priceRows, rateRows, years = 5) {
+  const prices = cleanPrices(priceRows);
+  const rates = cleanRates(rateRows);
+  if (!prices.length) {
+    return { priceData: [], rateData: [], pointMap: new Map(), summary: null };
+  }
+
+  const latestPriceDate = prices.at(-1).date;
+  const cutoff = shiftYearsISO(latestPriceDate, years);
+  const windowPrices = prices.filter((row) => row.date >= cutoff);
+
+  const priceData = [];
+  const rateData = [];
+  const points = [];
+  let rateIndex = -1;
+
+  for (const bar of windowPrices) {
+    while (rateIndex + 1 < rates.length && rates[rateIndex + 1].date <= bar.date) {
+      rateIndex++;
     }
-    return correlationResult(points);
-  }));
-}
+    const matched = rateIndex >= 0 ? rates[rateIndex] : null;
+    priceData.push({ time: bar.date, value: bar.close });
+    rateData.push(
+      matched ? { time: bar.date, value: matched.value } : { time: bar.date },
+    );
+    points.push({
+      date: bar.date,
+      price: bar.close,
+      rate: matched ? matched.value : null,
+      lower: matched ? matched.lower : null,
+      upper: matched ? matched.upper : null,
+      effective: matched ? matched.effective : null,
+    });
+  }
 
-export function decisionTrend(history, symbols, date) {
-  const prices = symbols.map(symbol =>
-    new Map((history[symbol] ?? []).map(row => [row.date, row.close])),
-  );
-  const calendar = [...new Set(prices.flatMap(map => [...map.keys()]))].sort();
-  const index = calendar.indexOf(date);
-  if (index < 1) return [];
-  const base = prices.map(map => map.get(calendar[index - 1]));
-  return calendar.slice(Math.max(0, index - 5), index + 21).map((day, i) => ({
-    date: day,
-    offset: i - Math.min(index, 5),
-    daily: prices.map(map => {
-      const prev = map.get(calendar[Math.max(0, index - 5) + i - 1]);
-      const close = map.get(day);
-      return Number.isFinite(prev) && prev > 0 && Number.isFinite(close) && close > 0
-        ? close / prev - 1 : null;
-    }),
-    changes: prices.map((map, j) => {
-      const close = map.get(day);
-      return Number.isFinite(base[j]) && base[j] > 0 && Number.isFinite(close) && close > 0
-        ? close / base[j] - 1 : null;
-    }),
-  }));
+  const latestRate = rates.at(-1) || null;
+  const lastPoint = points.at(-1) || null;
+  if (
+    latestRate &&
+    lastPoint &&
+    latestRate.date > lastPoint.date &&
+    latestRate.value !== lastPoint.rate
+  ) {
+    priceData.push({ time: latestRate.date });
+    rateData.push({ time: latestRate.date, value: latestRate.value });
+    points.push({
+      date: latestRate.date,
+      price: null,
+      rate: latestRate.value,
+      lower: latestRate.lower,
+      upper: latestRate.upper,
+      effective: latestRate.effective,
+    });
+  }
+
+  const firstPrice = windowPrices[0];
+  const lastPrice = windowPrices.at(-1);
+  const firstRatePoint = points.find((item) => Number.isFinite(item.rate));
+  const currentRate = latestRate || (firstRatePoint
+    ? {
+        date: lastPoint.date,
+        value: lastPoint.rate,
+        lower: lastPoint.lower,
+        upper: lastPoint.upper,
+        effective: lastPoint.effective,
+      }
+    : null);
+
+  const summary = {
+    startDate: firstPrice.date,
+    endDate: lastPrice.date,
+    latestPrice: lastPrice.close,
+    priceChange:
+      firstPrice.close > 0 ? lastPrice.close / firstPrice.close - 1 : null,
+    currentRate,
+    rateChangeBp:
+      firstRatePoint && currentRate
+        ? Math.round((currentRate.value - firstRatePoint.rate) * 100)
+        : null,
+  };
+
+  return {
+    priceData,
+    rateData,
+    pointMap: new Map(points.map((item) => [item.date, item])),
+    summary,
+  };
 }

@@ -155,6 +155,11 @@ export const fetchBillDays = () => request("/api/bills/daily");
 
 export const fetchTreasury = () => request("/api/treasury", { timeout: 40000 });
 
+export const fetchFedRates = ({ forceRefresh = false } = {}) =>
+  request(`/api/treasury/fed-rate${forceRefresh ? "?refresh=true" : ""}`, {
+    timeout: 40000,
+  });
+
 // 上传账单截图，服务端 OCR 解析后入库（首次加载模型较慢）
 export function uploadBill(file) {
   const form = new FormData();

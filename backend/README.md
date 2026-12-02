@@ -14,7 +14,7 @@ backend/
 │   ├── cache.py            # Redis 缓存（自动回退内存与重连）
 │   ├── security.py         # 密码哈希与 JWT 认证
 │   ├── tasks.py            # 异步行情抓取、校验与缓存
-│   ├── treasury.py         # FRED 美债收益率抓取
+│   ├── treasury.py         # FRED 美债收益率与美联储联邦基金利率抓取
 │   ├── fear_greed.py       # 贪婪恐慌指数抓取
 │   ├── bill_ocr.py         # 账单截图 OCR 解析
 │   ├── bill_excel.py       # 账单 Excel 导入导出
@@ -25,7 +25,7 @@ backend/
 │       ├── stocks.py       # 股票与相关系数路由
 │       ├── strategies.py   # 策略存档路由（按用户隔离）
 │       ├── bills.py        # 账单管理路由（按用户隔离）
-│       └── treasury.py     # 美债收益率路由
+│       └── treasury.py     # 美债收益率与美联储利率路由
 ├── venv/                   # Python虚拟环境
 ├── main.py                 # FastAPI 应用入口
 ├── schema.sql              # MySQL 建表脚本

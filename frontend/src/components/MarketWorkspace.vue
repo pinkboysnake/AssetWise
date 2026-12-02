@@ -1488,7 +1488,7 @@ onUnmounted(() => {
     <TreasuryYields v-if="view === 'treasury'" :theme="theme" />
     <CorrelationView v-if="view === 'correlation'" />
     <FxRates v-if="view === 'fx'" />
-    <FedImpact v-if="view === 'fed'" />
+    <FedImpact v-if="view === 'fed'" :theme="theme" />
     <FinvizMap v-if="view === 'finviz'" />
 
     <div
