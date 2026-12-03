@@ -33,7 +33,7 @@ const props = defineProps({
 const root = ref(null);
 const chartEl = ref(null);
 const selectedSymbol = ref(FED_ASSETS[0].symbol);
-const years = ref(5);
+const selectedPeriodKey = ref("5y");
 const priceCache = shallowRef({});
 const fedRates = shallowRef({ series: [], current: null });
 const loading = ref(true);
@@ -52,11 +52,18 @@ const currentAsset = computed(
     FED_ASSETS[0],
 );
 
+const currentPeriod = computed(
+  () =>
+    FED_PERIODS.find((item) => item.key === selectedPeriodKey.value) ||
+    FED_PERIODS.find((item) => item.key === "5y") ||
+    FED_PERIODS[0],
+);
+
 const dual = computed(() =>
   buildFedDualSeries(
     priceCache.value[selectedSymbol.value] || [],
     fedRates.value.series || [],
-    years.value,
+    currentPeriod.value,
   ),
 );
 
@@ -250,7 +257,7 @@ async function selectAsset(symbol) {
   }
 }
 
-watch(years, () => {
+watch(selectedPeriodKey, () => {
   hoverDate.value = null;
   nextTick(() => renderChart(true));
 });
@@ -295,10 +302,10 @@ onBeforeUnmount(() => {
         <div class="fed-segmented" role="group" aria-label="历史范围">
           <button
             v-for="item in FED_PERIODS"
-            :key="item.years"
-            :class="{ selected: years === item.years }"
-            :aria-pressed="years === item.years"
-            @click="years = item.years"
+            :key="item.key"
+            :class="{ selected: selectedPeriodKey === item.key }"
+            :aria-pressed="selectedPeriodKey === item.key"
+            @click="selectedPeriodKey = item.key"
           >
             {{ item.label }}
           </button>
@@ -330,7 +337,7 @@ onBeforeUnmount(() => {
                 : ''
           "
         >
-          近 {{ years }} 年 {{ percentText(dual.summary.priceChange) }} · 截至 {{ dual.summary.endDate }}
+          近 {{ currentPeriod.label }} {{ percentText(dual.summary.priceChange) }} · 截至 {{ dual.summary.endDate }}
         </small>
       </div>
 

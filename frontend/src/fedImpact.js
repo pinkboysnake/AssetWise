@@ -9,17 +9,45 @@ export const FED_ASSETS = [
 ];
 
 export const FED_PERIODS = [
-  { years: 1, label: "1年" },
-  { years: 3, label: "3年" },
-  { years: 5, label: "5年" },
-  { years: 10, label: "10年" },
-  { years: 20, label: "20年" },
+  { key: "1m", months: 1, label: "1个月" },
+  { key: "3m", months: 3, label: "3个月" },
+  { key: "6m", months: 6, label: "6个月" },
+  { key: "1y", years: 1, label: "1年" },
+  { key: "3y", years: 3, label: "3年" },
+  { key: "5y", years: 5, label: "5年" },
+  { key: "10y", years: 10, label: "10年" },
+  { key: "20y", years: 20, label: "20年" },
 ];
 
 export function shiftYearsISO(dateStr, years) {
   const date = new Date(`${dateStr}T00:00:00Z`);
   date.setUTCFullYear(date.getUTCFullYear() - years);
   return date.toISOString().slice(0, 10);
+}
+
+export function shiftMonthsISO(dateStr, months) {
+  const date = new Date(`${dateStr}T00:00:00Z`);
+  const targetDay = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() - months);
+  const maxDay = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  date.setUTCDate(Math.min(targetDay, maxDay));
+  return date.toISOString().slice(0, 10);
+}
+
+function resolveCutoff(latestDate, period) {
+  if (typeof period === "number") {
+    return shiftYearsISO(latestDate, period);
+  }
+  if (period && Number.isFinite(period.months)) {
+    return shiftMonthsISO(latestDate, period.months);
+  }
+  if (period && Number.isFinite(period.years)) {
+    return shiftYearsISO(latestDate, period.years);
+  }
+  return shiftYearsISO(latestDate, 5);
 }
 
 export function formatTargetRange(rate) {
@@ -60,7 +88,7 @@ function cleanRates(rows) {
   return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export function buildFedDualSeries(priceRows, rateRows, years = 5) {
+export function buildFedDualSeries(priceRows, rateRows, period = 5) {
   const prices = cleanPrices(priceRows);
   const rates = cleanRates(rateRows);
   if (!prices.length) {
@@ -68,7 +96,7 @@ export function buildFedDualSeries(priceRows, rateRows, years = 5) {
   }
 
   const latestPriceDate = prices.at(-1).date;
-  const cutoff = shiftYearsISO(latestPriceDate, years);
+  const cutoff = resolveCutoff(latestPriceDate, period);
   const windowPrices = prices.filter((row) => row.date >= cutoff);
 
   const priceData = [];
