@@ -529,11 +529,19 @@ async def load_bills(username: str) -> list[dict]:
     return await _with_fallback(query)
 
 
-async def save_bill_days(username: str, days: list[dict]):
-    """按用户+日期批量覆盖保存每日收支 [{day, expense, income}]"""
-    if not days:
+async def save_bill_days(username: str, days: list[dict], replace_month: str | None = None):
+    """按用户+日期批量覆盖保存每日收支 [{day, expense, income}]；指定 replace_month 时先清空该月"""
+    if not days and not replace_month:
         return
     async with Session() as session:
+        if replace_month:
+            await session.execute(
+                text("DELETE FROM bill_days WHERE username = :username AND day LIKE :prefix"),
+                {"username": username, "prefix": f"{replace_month}-%"},
+            )
+        if not days:
+            await session.commit()
+            return
         if dialect == "mysql":
             stmt = text(
                 "INSERT INTO bill_days (username, day, expense, income) "

@@ -26,6 +26,17 @@ class BillExcelTests(unittest.TestCase):
         self.assertEqual(days, DAYS)
         self.assertEqual(warnings, [])
 
+    def test_report_fields_and_category_change_round_trip(self):
+        data = {
+            **BILL["data"], "maxExpense": None, "refund": 12.5, "claimPending": 0.0,
+            "categories": [{"name": "餐饮", "amount": 300.5, "count": 8, "change": -20.0}],
+        }
+        bills, _, _ = parse_workbook(build_workbook([{**BILL, "data": data}], []))
+        got = bills[0]["data"]
+        self.assertEqual((got["refund"], got["claimPending"]), (12.5, 0.0))
+        self.assertNotIn("collect", got)
+        self.assertEqual(got["categories"][0]["change"], -20.0)
+
     def test_empty_workbook_is_rejected(self):
         with self.assertRaises(BillImportError):
             parse_workbook(build_workbook([], []))
