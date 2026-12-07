@@ -17,6 +17,20 @@ const PALETTE = [
   "#4aa3ff",
   "#9b7bff",
   "#e86fbf",
+  "#3fc1c9",
+  "#c0ca33",
+  "#a1887f",
+];
+// 长图版账单截图才有的收支项
+const EXTRA_FIELDS = [
+  ["refund", "退款"],
+  ["refundIncome", "退款(收入)"],
+  ["discount", "优惠"],
+  ["fee", "手续费"],
+  ["claimPending", "待报销"],
+  ["claimRecorded", "报销(已入账)"],
+  ["repayment", "还款"],
+  ["collect", "收款"],
 ];
 
 const bills = ref([]);
@@ -39,6 +53,8 @@ const money = (value) =>
         maximumFractionDigits: 2,
       })}`;
 const percent = (value) => `${(value * 100).toFixed(1)}%`;
+const signedMoney = (value) =>
+  `${value > 0 ? "+" : value < 0 ? "-" : ""}${money(Math.abs(value))}`;
 const perUnit = (total, unit) => (unit ? total / unit : null);
 
 const bill = computed(
@@ -234,19 +250,37 @@ const trendChart = computed(() => {
 const monthDays = computed(() =>
   days.value.filter((item) => item.day.startsWith(selected.value)),
 );
+// 首末记录日之间没有记录的日期按 0 补齐，横轴保持按日连续
+const chartDays = computed(() => {
+  const list = monthDays.value;
+  if (!list.length) return [];
+  const byDay = new Map(list.map((item) => [item.day, item]));
+  const first = Number(list[0].day.slice(8));
+  const last = Number(list.at(-1).day.slice(8));
+  return Array.from({ length: last - first + 1 }, (_, i) => {
+    const day = `${selected.value}-${String(first + i).padStart(2, "0")}`;
+    return byDay.get(day) || { day, expense: 0, income: 0 };
+  });
+});
+const peakDay = computed(() =>
+  monthDays.value.reduce(
+    (top, item) => (!top || item.expense > top.expense ? item : top),
+    null,
+  ),
+);
 const dailyChart = computed(() =>
   lineChart(
-    monthDays.value.map((item) => item.day.slice(5)),
+    chartDays.value.map((item) => item.day.slice(5)),
     [
       {
         name: "支出",
         color: "#f26b6b",
-        values: monthDays.value.map((item) => item.expense),
+        values: chartDays.value.map((item) => item.expense),
       },
       {
         name: "收入",
         color: "#4cc38a",
-        values: monthDays.value.map((item) => item.income),
+        values: chartDays.value.map((item) => item.income),
       },
     ],
   ),
@@ -267,17 +301,37 @@ const slices = computed(() => {
 const cards = computed(() => {
   const current = bill.value;
   if (!current) return [];
-  return [
+  const balance = current.balance ?? (current.income || 0) - current.expense;
+  const list = [
     { label: "总支出", value: money(current.expense), tone: "negative" },
     { label: "总收入", value: money(current.income) },
-    { label: "单笔最大支出", value: money(current.maxExpense) },
     {
-      label: "笔均支出",
-      value: money(perUnit(current.expense, current.totalBills)),
+      label: "结余",
+      value: money(balance),
+      tone: balance < 0 ? "negative" : "",
     },
     {
       label: "记账日均支出",
-      value: money(perUnit(current.expense, current.accountingDays)),
+      value: money(
+        current.dailyExpense ??
+          perUnit(current.expense, current.accountingDays),
+      ),
+    },
+  ];
+  if (peakDay.value?.expense > 0) {
+    list.push({
+      label: "单日最高支出",
+      value: money(peakDay.value.expense),
+      hint: peakDay.value.day.slice(5),
+    });
+  }
+  if (current.maxExpense != null) {
+    list.push({ label: "单笔最大支出", value: money(current.maxExpense) });
+  }
+  list.push(
+    {
+      label: "笔均支出",
+      value: money(perUnit(current.expense, current.totalBills)),
     },
     {
       label: "账单数",
@@ -288,9 +342,21 @@ const cards = computed(() => {
       value:
         current.accountingDays == null ? "—" : `${current.accountingDays} 天`,
     },
-    { label: "净资产增加", value: money(current.netAssetsIncreased) },
-  ];
+  );
+  if (current.netAssetsIncreased != null) {
+    list.push({
+      label: "净资产增加",
+      value: money(current.netAssetsIncreased),
+    });
+  }
+  return list;
 });
+
+const extraCards = computed(() =>
+  EXTRA_FIELDS.filter(([key]) => bill.value?.[key] != null).map(
+    ([key, label]) => ({ label, value: money(bill.value[key]) }),
+  ),
+);
 
 const insights = computed(() => {
   const current = bill.value;
@@ -306,6 +372,26 @@ const insights = computed(() => {
       `单笔最大支出 ${money(current.maxExpense)}，占本月总支出的 ${percent(current.maxExpense / current.expense)}。`,
     );
   }
+  if (peakDay.value?.expense > 0 && current.expense > 0) {
+    lines.push(
+      `${peakDay.value.day.slice(5)} 单日支出最高，共 ${money(peakDay.value.expense)}，占本月总支出的 ${percent(peakDay.value.expense / current.expense)}。`,
+    );
+  }
+  const changed = list.filter((item) => item.change);
+  if (changed.length) {
+    const up = changed.reduce((a, b) => (b.change > a.change ? b : a));
+    const down = changed.reduce((a, b) => (b.change < a.change ? b : a));
+    const parts = [];
+    if (up.change > 0)
+      parts.push(`增加最多的是${up.name}（${signedMoney(up.change)}）`);
+    if (down.change < 0)
+      parts.push(`减少最多的是${down.name}（${signedMoney(down.change)}）`);
+    if (parts.length) lines.push(`与上月相比，${parts.join("，")}。`);
+  }
+  const extras = EXTRA_FIELDS.filter(([key]) => current[key] > 0).map(
+    ([key, label]) => `${label} ${money(current[key])}`,
+  );
+  if (extras.length) lines.push(`本月另有${extras.join("、")}。`);
   if (mostFrequent.count && mostFrequent.name !== top.name) {
     lines.push(
       `${mostFrequent.name}笔数最多（${mostFrequent.count} 笔），但金额仅 ${money(mostFrequent.amount)}，笔均 ${money(mostFrequent.average)}，属于小额高频支出。`,
@@ -371,7 +457,7 @@ const insights = computed(() => {
           {{ item.month }}
         </option>
       </select>
-      <span>数据来自上传的 ICOST 账单报告截图</span>
+      <span>数据来自上传的 ICOST 账单报告截图（支持卡片版与长图版）</span>
       <div class="bill-actions">
         <button
           class="bill-button primary"
@@ -426,8 +512,19 @@ const insights = computed(() => {
     <template v-else>
       <div class="bill-cards">
         <div v-for="card in cards" :key="card.label" class="bill-card">
-          <span>{{ card.label }}</span>
+          <span
+            >{{ card.label
+            }}<em v-if="card.hint" class="bill-card-hint">{{
+              card.hint
+            }}</em></span
+          >
           <strong :class="card.tone">{{ card.value }}</strong>
+        </div>
+      </div>
+      <div v-if="extraCards.length" class="bill-cards minor">
+        <div v-for="card in extraCards" :key="card.label" class="bill-card">
+          <span>{{ card.label }}</span>
+          <strong>{{ card.value }}</strong>
         </div>
       </div>
 
@@ -488,7 +585,17 @@ const insights = computed(() => {
                 ></span>
               </div>
               <div class="bill-row-foot">
-                <span>{{ percent(item.share) }}</span>
+                <span
+                  >{{ percent(item.share)
+                  }}<em
+                    v-if="item.change != null"
+                    class="bill-change"
+                    :class="
+                      item.change > 0 ? 'up' : item.change < 0 ? 'down' : ''
+                    "
+                    >较上月 {{ signedMoney(item.change) }}</em
+                  ></span
+                >
                 <span
                   >{{ item.count }} 笔 · 笔均 {{ money(item.average) }}</span
                 >
@@ -521,7 +628,7 @@ const insights = computed(() => {
               chart: dailyChart,
               hint: monthDays.length
                 ? ''
-                : '本月暂无每日数据：在导出的 Excel【每日明细】表逐日填写日期、支出、收入后“导入 Excel”即可显示。',
+                : '本月暂无每日数据：上传含 Monthly Summary 每日汇总表的 ICOST 长图版账单会自动识别；也可在导出的 Excel【每日明细】表逐日填写日期、支出、收入后“导入 Excel”。',
             },
           ]"
           :key="panel.key"
@@ -736,6 +843,33 @@ const insights = computed(() => {
 }
 .bill-card strong.negative {
   color: var(--red);
+}
+.bill-card-hint {
+  margin-left: 6px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.bill-cards.minor {
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+.bill-cards.minor .bill-card {
+  gap: 4px;
+  padding: 8px 12px;
+}
+.bill-cards.minor .bill-card strong {
+  font-size: 13px;
+}
+.bill-change {
+  margin-left: 8px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.bill-change.up {
+  color: var(--red);
+}
+.bill-change.down {
+  color: var(--green);
 }
 .bill-grid {
   display: grid;

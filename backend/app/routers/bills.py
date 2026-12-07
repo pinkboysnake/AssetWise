@@ -33,21 +33,25 @@ async def upload_bill(
     file: UploadFile = File(...),
     username: str = Depends(get_current_user),
 ):
-    """上传账单报告截图，OCR 解析后按当前用户与月份覆盖保存"""
+    """上传账单报告截图，OCR 解析后按当前用户与月份覆盖保存（长图版截图同时覆盖该月每日收支）"""
     if not (file.content_type or "").startswith("image/"):
         raise HTTPException(status_code=400, detail="请上传图片文件")
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="图片不能超过 10MB")
     try:
-        data, warnings = await asyncio.to_thread(parse_bill, content)
+        data, days, warnings = await asyncio.to_thread(parse_bill, content)
     except BillParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     await save_bill(username, data["month"], data, (file.filename or "")[:255] or None)
+    if days:
+        await save_bill_days(username, days, replace_month=data["month"])
+    message = f"已解析并保存 {data['month']} 账单"
     return {
         "status": "success",
-        "message": f"已解析并保存 {data['month']} 账单",
+        "message": f"{message}及 {len(days)} 天的每日收支" if days else message,
         "data": data,
+        "days": len(days),
         "warnings": warnings,
         "timestamp": datetime.now().isoformat(),
     }

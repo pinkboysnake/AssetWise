@@ -22,6 +22,12 @@ INPUT_COLUMNS = {
     2: "expense", 3: "income", 5: "maxExpense", 6: "maxIncome",
     7: "maxTransfer", 8: "netAssetsIncreased", 9: "totalBills", 10: "accountingDays",
 }
+# 长图版账单截图才有的字段，留空表示截图未提供
+EXTRA_COLUMNS = {
+    18: "refund", 19: "refundIncome", 20: "discount", 21: "fee",
+    22: "claimPending", 23: "claimRecorded", 24: "repayment", 25: "collect",
+}
+SUMMARY_COLS = max(EXTRA_COLUMNS)
 
 HEADER_FILL = PatternFill("solid", fgColor="1F3A5F")
 HEADER_FONT = Font(bold=True, color="FFFFFF")
@@ -144,7 +150,8 @@ def build_workbook(bills: list[dict], days: list[dict] = ()) -> bytes:
         "月份\n(YYYY-MM)", "总支出", "总收入", "结余", "单笔最大支出", "单笔最大收入",
         "最大转账", "净资产增加", "账单数", "记账天数", "笔均支出", "记账日均支出",
         "支出/收入", "较上月支出", "类别合计核对", "来源文件", "备注",
-    ], [12, 13, 13, 13, 14, 14, 12, 13, 9, 10, 12, 14, 11, 12, 13, 28, 30])
+        "退款", "退款(收入)", "优惠", "手续费", "待报销", "报销(已入账)", "还款", "收款",
+    ], [12, 13, 13, 13, 14, 14, 12, 13, 9, 10, 12, 14, 11, 12, 13, 28, 30, 11, 12, 11, 11, 11, 13, 11, 11])
     for offset in range(SUMMARY_ROWS):
         r = offset + 2
         ws.cell(row=r, column=4, value=f'=IF(B{r}="","",N(C{r})-B{r})')
@@ -157,10 +164,10 @@ def build_workbook(bills: list[dict], days: list[dict] = ()) -> bytes:
         ws.cell(row=r, column=15, value=(
             f"=IF(A{r}=\"\",\"\",ROUND(SUMIFS('{DETAIL}'!$C:$C,'{DETAIL}'!$A:$A,A{r})-B{r},2))"
         ))
-        for col in range(1, 18):
+        for col in range(1, SUMMARY_COLS + 1):
             calc = col in (4, 11, 12, 13, 14, 15)
             fmt = {1: "@", 9: "0", 10: "0", 13: PCT, 14: "+0.0%;[Red]-0.0%;0.0%"}.get(
-                col, MONEY if col in (2, 3, 4, 5, 6, 7, 8, 11, 12, 15) else None)
+                col, MONEY if col in (2, 3, 4, 5, 6, 7, 8, 11, 12, 15, *EXTRA_COLUMNS) else None)
             _style(ws.cell(row=r, column=col), CALC_FILL if calc else INPUT_FILL, fmt,
                    "center" if col in (1, 9, 10) else None)
     ws.conditional_formatting.add(
@@ -170,17 +177,17 @@ def build_workbook(bills: list[dict], days: list[dict] = ()) -> bytes:
     )
 
     wd = wb.create_sheet(DETAIL)
-    _header(wd, ["月份\n(YYYY-MM)", "类别", "金额", "笔数", "占当月支出", "笔均", "备注"],
-            [12, 14, 13, 8, 12, 12, 30])
+    _header(wd, ["月份\n(YYYY-MM)", "类别", "金额", "笔数", "占当月支出", "笔均", "备注", "较上月变化"],
+            [12, 14, 13, 8, 12, 12, 30, 12])
     for offset in range(DETAIL_ROWS):
         r = offset + 2
         wd.cell(row=r, column=5, value=(
             f"=IF(OR(A{r}=\"\",C{r}=\"\"),\"\",IFERROR(C{r}/SUMIFS('{SUMMARY}'!$B:$B,'{SUMMARY}'!$A:$A,A{r}),\"\"))"
         ))
         wd.cell(row=r, column=6, value=f'=IF(OR(C{r}="",N(D{r})=0),"",C{r}/D{r})')
-        for col in range(1, 8):
+        for col in range(1, 9):
             calc = col in (5, 6)
-            fmt = {1: "@", 3: MONEY, 4: "0", 5: PCT, 6: MONEY}.get(col)
+            fmt = {1: "@", 3: MONEY, 4: "0", 5: PCT, 6: MONEY, 8: "+¥#,##0.00;-¥#,##0.00;¥0.00"}.get(col)
             _style(wd.cell(row=r, column=col), CALC_FILL if calc else INPUT_FILL, fmt,
                    "center" if col in (1, 4) else None)
     validation = DataValidation(
@@ -248,6 +255,7 @@ def build_workbook(bills: list[dict], days: list[dict] = ()) -> bytes:
         ("8. 在网页【账单分析】点“导入 Excel”可把本文件导入数据库，同月份会被覆盖；只读取浅黄色单元格。", False),
         ("9. 【图表分析】含每月支出/收入折线图和某月类别饼图（在 B1 填月份，默认取最近一个月）。", False),
         ("10. 【每日明细】逐日填写日期、支出、收入，自动生成每日折线图（含 7 日均线）和按月合计；导入时同一日期会被覆盖，网页显示每日走势。", False),
+        ("11. 上传 ICOST 长图版账单报告时会额外记录退款、优惠、手续费、报销、还款、收款（【月度汇总】R~Y 列）、类别较上月变化（【类别明细】H 列）和每日收支；旧版截图没有这些数据，可留空。", False),
     ]
     for i, (text, bold) in enumerate(lines, 1):
         cell = wh.cell(row=i, column=1, value=text)
@@ -263,15 +271,18 @@ def build_workbook(bills: list[dict], days: list[dict] = ()) -> bytes:
         for col, key in INPUT_COLUMNS.items():
             if data.get(key) is not None:
                 ws.cell(row=r, column=col, value=data[key])
+        for col, key in EXTRA_COLUMNS.items():
+            if data.get(key) is not None:
+                ws.cell(row=r, column=col, value=data[key])
         if bill.get("source_name"):
             ws.cell(row=r, column=16, value=bill["source_name"])
         categories = data.get("categories", [])
-        rows = [(c["name"], c["amount"], c["count"], None) for c in categories]
+        rows = [(c["name"], c["amount"], c["count"], None, c.get("change")) for c in categories]
         rest_amount = round(data["expense"] - sum(c["amount"] for c in categories), 2)
         rest_count = (data.get("totalBills") or 0) - sum(c["count"] for c in categories)
         if rest_amount > 0 or rest_count > 0:
-            rows.append(("其他", rest_amount, rest_count, "截图未列出，按总额差额推算"))
-        for name, amount, count, note in rows:
+            rows.append(("其他", rest_amount, rest_count, "截图未列出，按总额差额推算", None))
+        for name, amount, count, note, change in rows:
             if detail_row > DETAIL_ROWS + 1:
                 break
             wd.cell(row=detail_row, column=1, value=bill["month"])
@@ -280,6 +291,8 @@ def build_workbook(bills: list[dict], days: list[dict] = ()) -> bytes:
             wd.cell(row=detail_row, column=4, value=count)
             if note:
                 wd.cell(row=detail_row, column=7, value=note)
+            if change is not None:
+                wd.cell(row=detail_row, column=8, value=change)
             detail_row += 1
 
     buffer = io.BytesIO()
@@ -357,8 +370,8 @@ def parse_workbook(content: bytes) -> tuple[list[dict], list[dict], list[str]]:
     warnings: list[str] = []
     categories: dict[str, list[dict]] = {}
     if DETAIL in wb.sheetnames:
-        for row_no, row in enumerate(wb[DETAIL].iter_rows(min_row=2, max_col=4, values_only=True), 2):
-            raw_month, name, amount, count = row
+        for row_no, row in enumerate(wb[DETAIL].iter_rows(min_row=2, max_col=8, values_only=True), 2):
+            raw_month, name, amount, count = row[:4]
             if raw_month is None and name is None and amount is None:
                 continue
             month = _month(raw_month)
@@ -366,16 +379,20 @@ def parse_workbook(content: bytes) -> tuple[list[dict], list[dict], list[str]]:
             if not month or not name or amount_value is None:
                 warnings.append(f"{DETAIL} 第 {row_no} 行信息不完整，已跳过")
                 continue
-            categories.setdefault(month, []).append({
+            item = {
                 "name": str(name).strip()[:12],
                 "amount": round(amount_value, 2),
                 "count": int(_number(count) or 0),
-            })
+            }
+            change = _number(row[7])
+            if change is not None:
+                item["change"] = round(change, 2)
+            categories.setdefault(month, []).append(item)
 
     bills = []
     seen = set()
-    for row_no, row in enumerate(wb[SUMMARY].iter_rows(min_row=2, max_col=10, values_only=True), 2):
-        if all(cell is None for cell in row):
+    for row_no, row in enumerate(wb[SUMMARY].iter_rows(min_row=2, max_col=SUMMARY_COLS, values_only=True), 2):
+        if all(cell is None for cell in row[:10]):
             continue
         month = _month(row[0])
         expense = _number(row[1])
@@ -397,6 +414,10 @@ def parse_workbook(content: bytes) -> tuple[list[dict], list[dict], list[str]]:
                 data[key] = value
             else:
                 data[key] = value if value is not None else 0.0
+        for col, key in EXTRA_COLUMNS.items():
+            value = _number(row[col - 1])
+            if value is not None:
+                data[key] = value
         data["categories"] = categories.get(month, [])
         total = sum(c["amount"] for c in data["categories"])
         if total > data["expense"] + 0.01:
