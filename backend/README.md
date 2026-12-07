@@ -95,6 +95,7 @@ python main.py
 
 - `GET /api/data/nas100` - 获取最新纳斯达克100指数数据
 - `GET /api/data/status` - 获取系统状态
+- `GET /api/data/fear-greed` - 获取美股 CNN / 加密货币 Alternative.me 恐慌指数、1天前 / 一周前 / 一个月前 / 一年前的历史数值，以及近一年最高值与最低值（含日期），缓存 15 分钟；支持 `refresh=true` 强制刷新。历史时间以来源最新数据日期为基准，月份按日历回溯，非交易日取目标日期之前最近的可用值，历史不足返回 `null`。
 
 ### 股票接口
 

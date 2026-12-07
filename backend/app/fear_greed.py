@@ -1,7 +1,8 @@
 """市场贪婪恐慌指数：美股（CNN Fear & Greed）与加密货币（Alternative.me）"""
 import asyncio
 import time
-from datetime import datetime, timezone
+from calendar import monthrange
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
@@ -74,8 +75,42 @@ def _round_optional(value) -> float | None:
     return round(num, 1)
 
 
+def _historical_scores(points: list[tuple[date, float | None]], as_of: date) -> dict:
+    def months_before(months: int) -> date:
+        year, month = divmod(as_of.year * 12 + as_of.month - 1 - months, 12)
+        month += 1
+        return date(year, month, min(as_of.day, monthrange(year, month)[1]))
+
+    targets = {
+        "previous_close": as_of - timedelta(days=1),
+        "previous_1_week": as_of - timedelta(days=7),
+        "previous_1_month": months_before(1),
+        "previous_1_year": months_before(12),
+    }
+    ordered = sorted((day, value) for day, value in points if value is not None)
+    result: dict = {
+        key: next((value for day, value in reversed(ordered) if day <= target), None)
+        for key, target in targets.items()
+    }
+    year_window = [
+        (day, value)
+        for day, value in ordered
+        if targets["previous_1_year"] <= day <= as_of
+    ]
+    if year_window:
+        high_day, high_val = max(year_window, key=lambda item: (item[1], item[0]))
+        low_day, low_val = min(year_window, key=lambda item: (item[1], -item[0].toordinal()))
+        result["yearly_high"] = {"score": high_val, "date": high_day.isoformat()}
+        result["yearly_low"] = {"score": low_val, "date": low_day.isoformat()}
+    else:
+        result["yearly_high"] = None
+        result["yearly_low"] = None
+    return result
+
+
 async def _fetch_cnn_stock() -> dict:
-    response = await _get_client().get(CNN_FEAR_GREED_URL)
+    start = (datetime.now(timezone.utc) - timedelta(days=370)).date()
+    response = await _get_client().get(f"{CNN_FEAR_GREED_URL}/{start.isoformat()}")
     response.raise_for_status()
     payload = response.json()
 
@@ -85,21 +120,34 @@ async def _fetch_cnn_stock() -> dict:
 
     score = round(float(fg["score"]), 1)
     rating, label = _normalize_rating(fg.get("rating"), score)
+    updated_at = fg.get("timestamp") or datetime.now(timezone.utc).isoformat()
+    as_of = datetime.fromisoformat(updated_at.replace("Z", "+00:00")).date()
+    points = [
+        (datetime.fromtimestamp(point["x"] / 1000, tz=timezone.utc).date(), _round_optional(point.get("y")))
+        for point in payload.get("fear_and_greed_historical", {}).get("data", [])
+    ]
+    history = _historical_scores(points, as_of)
+    for key in (
+        "previous_close",
+        "previous_1_week",
+        "previous_1_month",
+        "previous_1_year",
+    ):
+        snapshot = _round_optional(fg.get(key))
+        if snapshot is not None:
+            history[key] = snapshot
     return {
         "score": score,
         "rating": rating,
         "label": label,
-        "previous_close": _round_optional(fg.get("previous_close")),
-        "previous_1_week": _round_optional(fg.get("previous_1_week")),
-        "previous_1_month": _round_optional(fg.get("previous_1_month")),
-        "previous_1_year": _round_optional(fg.get("previous_1_year")),
-        "updated_at": fg.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+        **history,
+        "updated_at": updated_at,
         "source": "CNN Fear & Greed",
     }
 
 
 async def _fetch_alternative_crypto() -> dict:
-    response = await _get_client().get(CRYPTO_FEAR_GREED_URL, params={"limit": 2})
+    response = await _get_client().get(CRYPTO_FEAR_GREED_URL, params={"limit": 370})
     response.raise_for_status()
     payload = response.json()
 
@@ -108,26 +156,20 @@ async def _fetch_alternative_crypto() -> dict:
         raise ValueError("Alternative.me 未返回有效的加密贪婪恐慌数据")
 
     latest = items[0]
-    previous = items[1] if len(items) > 1 and isinstance(items[1], dict) else {}
     score = round(float(latest["value"]), 1)
     rating, label = _normalize_rating(latest.get("value_classification"), score)
 
-    raw_ts = latest.get("timestamp")
-    updated_at = datetime.now(timezone.utc).isoformat()
-    if raw_ts is not None:
-        try:
-            updated_at = datetime.fromtimestamp(int(raw_ts), tz=timezone.utc).isoformat()
-        except (TypeError, ValueError, OSError):
-            pass
-
+    updated_at = datetime.fromtimestamp(int(latest["timestamp"]), tz=timezone.utc).isoformat()
+    points = [
+        (datetime.fromtimestamp(int(item["timestamp"]), tz=timezone.utc).date(), _round_optional(item.get("value")))
+        for item in items
+    ]
+    history = _historical_scores(points, datetime.fromisoformat(updated_at).date())
     return {
         "score": score,
         "rating": rating,
         "label": label,
-        "previous_close": _round_optional(previous.get("value")),
-        "previous_1_week": None,
-        "previous_1_month": None,
-        "previous_1_year": None,
+        **history,
         "updated_at": updated_at,
         "source": "Alternative.me",
     }

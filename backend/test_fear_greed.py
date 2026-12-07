@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import AsyncMock, patch
+from datetime import date, datetime, timezone
+from unittest.mock import AsyncMock, Mock, patch
 
 from app import fear_greed
 
@@ -8,6 +9,84 @@ class FearGreedTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         fear_greed._cache["stock"] = {"at": 0.0, "data": None}
         fear_greed._cache["crypto"] = {"at": 0.0, "data": None}
+
+    async def test_cnn_fills_four_periods_from_history_and_keeps_snapshot_values(self):
+        samples = [
+            ("2026-03-31", 60), ("2026-03-30", 59), ("2026-03-24", 51),
+            ("2026-03-01", 99), ("2026-02-27", 42.24), ("2025-03-31", 10),
+        ]
+        response = Mock()
+        response.json.return_value = {
+            "fear_and_greed": {
+                "score": 60, "rating": "greed", "timestamp": "2026-03-31T20:00:00Z",
+                "previous_close": 58.5,
+            },
+            "fear_and_greed_historical": {"data": [
+                {"x": datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp() * 1000, "y": value}
+                for day, value in samples
+            ]},
+        }
+        client = Mock(get=AsyncMock(return_value=response))
+        with patch.object(fear_greed, "_get_client", return_value=client):
+            result = await fear_greed._fetch_cnn_stock()
+
+        self.assertEqual(
+            {key: value for key, value in result.items() if key.startswith("previous_")},
+            {
+                "previous_close": 58.5, "previous_1_week": 51,
+                "previous_1_month": 42.2, "previous_1_year": 10,
+            },
+        )
+
+    async def test_crypto_uses_dates_for_all_four_periods(self):
+        samples = [
+            ("2026-03-31", 60), ("2026-03-30", 0), ("2026-03-24", 51),
+            ("2026-02-28", 42), ("2025-03-31", 10),
+        ]
+        response = Mock()
+        response.json.return_value = {"data": [
+            {
+                "timestamp": str(int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp())),
+                "value": str(value),
+            }
+            for day, value in samples
+        ]}
+        client = Mock(get=AsyncMock(return_value=response))
+        with patch.object(fear_greed, "_get_client", return_value=client):
+            result = await fear_greed._fetch_alternative_crypto()
+
+        self.assertEqual(
+            {key: value for key, value in result.items() if key.startswith("previous_")},
+            {
+                "previous_close": 0, "previous_1_week": 51,
+                "previous_1_month": 42, "previous_1_year": 10,
+            },
+        )
+        self.assertGreaterEqual(client.get.call_args.kwargs["params"]["limit"], 367)
+
+    def test_calendar_leap_year_and_insufficient_history(self):
+        result = fear_greed._historical_scores(
+            [(date(2023, 2, 28), 12), (date(2024, 1, 29), 0), (date(2024, 1, 30), 99)],
+            date(2024, 2, 29),
+        )
+        self.assertEqual(result["previous_1_month"], 0)
+        self.assertEqual(result["previous_1_year"], 12)
+        self.assertEqual(result["yearly_high"], {"score": 99, "date": "2024-01-30"})
+        self.assertEqual(result["yearly_low"], {"score": 0, "date": "2024-01-29"})
+        short = fear_greed._historical_scores([(date(2026, 3, 30), 25)], date(2026, 3, 31))
+        self.assertEqual(short["previous_close"], 25)
+        self.assertEqual(short["yearly_high"], {"score": 25, "date": "2026-03-30"})
+        self.assertEqual(short["yearly_low"], {"score": 25, "date": "2026-03-30"})
+        self.assertTrue(
+            all(
+                value is None
+                for key, value in short.items()
+                if key.startswith("previous_") and key != "previous_close"
+            )
+        )
+        empty = fear_greed._historical_scores([], date(2026, 3, 31))
+        self.assertIsNone(empty["yearly_high"])
+        self.assertIsNone(empty["yearly_low"])
 
     async def test_fetches_and_caches_stock_and_crypto(self):
         stock_sample = {

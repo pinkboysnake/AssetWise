@@ -580,7 +580,7 @@ const activeFearGreed = computed(() =>
   isCryptoSymbol.value ? fearGreed.value.crypto : fearGreed.value.stock,
 );
 const fearGreedTitle = computed(() =>
-  isCryptoSymbol.value ? "加密贪婪恐慌" : "贪婪恐慌",
+  isCryptoSymbol.value ? "加密恐惧和贪婪指数" : "恐惧和贪婪指数",
 );
 const fearGreedHint = computed(() => {
   const item = activeFearGreed.value;
@@ -588,10 +588,11 @@ const fearGreedHint = computed(() => {
   const parts = [`${item.source}：${item.score}（${item.label}）`];
   if (Number.isFinite(item.previous_close)) {
     const diff = item.score - item.previous_close;
-    parts.push(`较前值 ${diff >= 0 ? "+" : ""}${diff.toFixed(1)}（前值 ${item.previous_close}）`);
+    parts.push(`较1天前 ${diff >= 0 ? "+" : ""}${diff.toFixed(1)}（1天前 ${item.previous_close}）`);
   }
-  if (Number.isFinite(item.previous_1_week)) parts.push(`1周前 ${item.previous_1_week}`);
-  if (Number.isFinite(item.previous_1_month)) parts.push(`1月前 ${item.previous_1_month}`);
+  if (Number.isFinite(item.previous_1_week)) parts.push(`一周前 ${item.previous_1_week}`);
+  if (Number.isFinite(item.previous_1_month)) parts.push(`一个月前 ${item.previous_1_month}`);
+  if (Number.isFinite(item.previous_1_year)) parts.push(`一年前 ${item.previous_1_year}`);
   if (item.updated_at) {
     const parsed = new Date(item.updated_at);
     if (!Number.isNaN(parsed.getTime()))

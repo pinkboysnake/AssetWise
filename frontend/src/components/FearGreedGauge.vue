@@ -2,25 +2,82 @@
 import { computed } from "vue";
 
 const props = defineProps({
-  title: { type: String, default: "贪婪恐慌" },
+  title: { type: String, default: "恐惧和贪婪指数" },
   data: { type: Object, default: null },
   loading: { type: Boolean, default: false },
   hint: { type: String, default: "" },
 });
 
 const CX = 100;
-const CY = 94;
-const RADIUS = 72;
+const CY = 92;
+const RADIUS = 74;
 
 const SEGMENTS = [
-  { key: "extreme fear", from: 0, to: 25, color: "#d9534f" },
-  { key: "fear", from: 25, to: 45, color: "#e68a3e" },
-  { key: "neutral", from: 45, to: 55, color: "#d4a72c" },
-  { key: "greed", from: 55, to: 75, color: "#52b788" },
-  { key: "extreme greed", from: 75, to: 100, color: "#26a69a" },
+  { key: "extreme fear", label: "极度恐慌", from: 0, to: 20, color: "#be123c" },
+  { key: "fear", label: "恐慌", from: 20, to: 40, color: "#f43f5e" },
+  { key: "neutral", label: "中性", from: 40, to: 60, color: "#eab308" },
+  { key: "greed", label: "贪婪", from: 60, to: 80, color: "#22c55e" },
+  { key: "extreme greed", label: "极度贪婪", from: 80, to: 100, color: "#15803d" },
 ];
 
-const TICKS = [0, 25, 50, 75, 100];
+const HISTORY_PERIODS = [
+  { key: "previous_close", label: "1天前" },
+  { key: "previous_1_week", label: "一周前" },
+  { key: "previous_1_month", label: "一个月前" },
+  { key: "previous_1_year", label: "一年前" },
+];
+
+function classifyScore(val) {
+  if (!Number.isFinite(val)) return null;
+  const clamped = Math.min(100, Math.max(0, val));
+  let ratingKey = "extreme greed";
+  if (clamped < 25) ratingKey = "extreme fear";
+  else if (clamped < 45) ratingKey = "fear";
+  else if (clamped <= 55) ratingKey = "neutral";
+  else if (clamped <= 75) ratingKey = "greed";
+  const seg = SEGMENTS.find((s) => s.key === ratingKey);
+  return {
+    score: Math.round(clamped),
+    key: ratingKey,
+    label: seg.label,
+    color: seg.color,
+  };
+}
+
+function formatDateSlash(isoDate) {
+  if (!isoDate || typeof isoDate !== "string") return "";
+  return isoDate.slice(0, 10).replaceAll("-", "/");
+}
+
+const history = computed(() =>
+  HISTORY_PERIODS.map((period) => ({
+    ...period,
+    info: classifyScore(props.data?.[period.key]),
+  })),
+);
+
+const yearlyExtremes = computed(() => {
+  const high = props.data?.yearly_high;
+  const low = props.data?.yearly_low;
+  const items = [];
+  if (high && Number.isFinite(high.score)) {
+    items.push({
+      key: "yearly_high",
+      label: "年度最高值",
+      date: formatDateSlash(high.date),
+      info: classifyScore(high.score),
+    });
+  }
+  if (low && Number.isFinite(low.score)) {
+    items.push({
+      key: "yearly_low",
+      label: "年度最低值",
+      date: formatDateSlash(low.date),
+      info: classifyScore(low.score),
+    });
+  }
+  return items;
+});
 
 function polar(score, radius = RADIUS) {
   const clamped = Math.min(100, Math.max(0, score));
@@ -32,10 +89,9 @@ function polar(score, radius = RADIUS) {
 }
 
 function arcPath(from, to) {
-  // 段间留出极小视觉间隙
-  const pad = 0.7;
-  const start = polar(from === 0 ? from : from + pad);
-  const end = polar(to === 100 ? to : to - pad);
+  const pad = 3.2;
+  const start = polar(from === 0 ? 1.5 : from + pad);
+  const end = polar(to === 100 ? 98.5 : to - pad);
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${RADIUS} ${RADIUS} 0 0 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
@@ -48,50 +104,24 @@ const displayScore = computed(() =>
   score.value === null ? "—" : Math.round(score.value),
 );
 
-const activeKey = computed(() => {
-  if (score.value === null) return "";
-  if (score.value < 25) return "extreme fear";
-  if (score.value < 45) return "fear";
-  if (score.value <= 55) return "neutral";
-  if (score.value <= 75) return "greed";
-  return "extreme greed";
-});
+const currentInfo = computed(() => classifyScore(score.value));
 
-const activeColor = computed(
-  () => SEGMENTS.find((s) => s.key === activeKey.value)?.color || "var(--muted)",
+const displayLabel = computed(
+  () => props.data?.label || currentInfo.value?.label || "",
 );
 
-// 指针初始朝上（50），对应旋转角度 -90deg ~ +90deg
-const needleAngle = computed(() =>
-  score.value === null ? 0 : (score.value / 100) * 180 - 90,
-);
-
-const delta = computed(() => {
-  const prev = props.data?.previous_close;
-  if (score.value === null || !Number.isFinite(prev)) return null;
-  return score.value - prev;
+const markerPos = computed(() => {
+  if (score.value === null) return null;
+  const visualPos = Math.min(98.5, Math.max(1.5, score.value));
+  const pt = polar(visualPos);
+  return { x: pt.x.toFixed(2), y: pt.y.toFixed(2) };
 });
 
 const segments = computed(() =>
   SEGMENTS.map((seg) => ({
     ...seg,
     d: arcPath(seg.from, seg.to),
-    active: seg.key === activeKey.value,
   })),
-);
-
-const tickLines = computed(() =>
-  TICKS.map((value) => {
-    const inner = polar(value, RADIUS - 11);
-    const outer = polar(value, RADIUS - 6);
-    return {
-      value,
-      x1: inner.x.toFixed(2),
-      y1: inner.y.toFixed(2),
-      x2: outer.x.toFixed(2),
-      y2: outer.y.toFixed(2),
-    };
-  }),
 );
 </script>
 
@@ -106,72 +136,103 @@ const tickLines = computed(() =>
     :aria-valuenow="score === null ? undefined : Math.round(score)"
   >
     <div class="fg-gauge-head">
-      <span class="fg-gauge-title">{{ title }}</span>
+      <span class="fg-gauge-title">
+        {{ title }}
+        <span class="fg-info-icon" aria-hidden="true">i</span>
+      </span>
       <span v-if="data?.source" class="fg-gauge-source">{{
         data.source === "CNN Fear & Greed" ? "CNN" : data.source
       }}</span>
     </div>
 
-    <svg class="fg-gauge-svg" viewBox="0 0 200 112" aria-hidden="true">
-      <path
-        v-for="seg in segments"
-        :key="seg.key"
-        :d="seg.d"
-        fill="none"
-        :stroke="seg.color"
-        :stroke-width="seg.active ? 13 : 10"
-        :stroke-opacity="score === null ? 0.35 : seg.active ? 1 : 0.36"
-        stroke-linecap="butt"
-      />
+    <div class="fg-gauge-dial">
+      <svg class="fg-gauge-svg" viewBox="0 0 200 108" aria-hidden="true">
+        <path
+          v-for="seg in segments"
+          :key="seg.key"
+          :d="seg.d"
+          fill="none"
+          :stroke="seg.color"
+          stroke-width="11"
+          :stroke-opacity="score === null ? 0.35 : 1"
+          stroke-linecap="round"
+        />
 
-      <line
-        v-for="tick in tickLines"
-        :key="tick.value"
-        :x1="tick.x1"
-        :y1="tick.y1"
-        :x2="tick.x2"
-        :y2="tick.y2"
-        class="fg-gauge-tick"
-      />
+        <g v-if="markerPos" class="fg-gauge-marker">
+          <circle
+            :cx="markerPos.x"
+            :cy="markerPos.y"
+            r="8.5"
+            fill="var(--surface)"
+          />
+          <circle
+            :cx="markerPos.x"
+            :cy="markerPos.y"
+            r="6"
+            fill="var(--text)"
+          />
+        </g>
+      </svg>
 
-      <text x="16" y="106" class="fg-gauge-scale">0</text>
-      <text x="100" y="14" text-anchor="middle" class="fg-gauge-scale">50</text>
-      <text x="184" y="106" text-anchor="end" class="fg-gauge-scale">100</text>
-
-      <g
-        v-if="score !== null"
-        class="fg-gauge-needle"
-        :style="{ transform: `rotate(${needleAngle}deg)` }"
-      >
-        <polygon points="100,32 96.8,94 103.2,94" fill="var(--text)" />
-        <circle cx="100" cy="94" r="5.5" fill="var(--text)" />
-        <circle cx="100" cy="94" r="2.4" fill="var(--surface)" />
-      </g>
-      <g v-else>
-        <circle cx="100" cy="94" r="4.5" fill="var(--border)" />
-      </g>
-    </svg>
-
-    <div class="fg-gauge-readout">
-      <strong class="fg-gauge-score" :style="{ color: activeColor }">{{
-        displayScore
-      }}</strong>
-      <span
-        v-if="data"
-        class="fg-gauge-label"
-        :style="{ color: activeColor, borderColor: activeColor }"
-        >{{ data.label }}</span
-      >
-      <span v-else class="fg-gauge-status">{{
-        loading ? "加载中…" : "暂无数据"
-      }}</span>
+      <div class="fg-gauge-center">
+        <strong class="fg-gauge-score">{{ displayScore }}</strong>
+        <span v-if="data && displayLabel" class="fg-gauge-label">{{
+          displayLabel
+        }}</span>
+        <span v-else class="fg-gauge-status">{{
+          loading ? "加载中…" : "暂无数据"
+        }}</span>
+      </div>
     </div>
 
-    <div v-if="data && delta !== null" class="fg-gauge-foot">
-      <span>前值 {{ Math.round(data.previous_close) }}</span>
-      <span :class="delta >= 0 ? 'positive' : 'negative'"
-        >较前 {{ delta >= 0 ? "+" : "" }}{{ delta.toFixed(1) }}</span
-      >
+    <div class="fg-section">
+      <div class="fg-section-title">
+        <span>历史数据</span>
+        <span class="fg-info-icon" aria-hidden="true">i</span>
+      </div>
+      <dl class="fg-gauge-history" aria-label="历史恐慌指数">
+        <div v-for="period in history" :key="period.key" class="fg-history-row">
+          <dt>{{ period.label }}</dt>
+          <dd v-if="period.info" class="fg-history-val">
+            <i
+              class="fg-pill"
+              :style="{ backgroundColor: period.info.color }"
+              aria-hidden="true"
+            ></i>
+            <span class="fg-val-label">{{ period.info.label }}</span>
+            <strong class="fg-val-score">{{ period.info.score }}</strong>
+          </dd>
+          <dd v-else class="fg-history-empty">—</dd>
+        </div>
+      </dl>
+    </div>
+
+    <div v-if="yearlyExtremes.length" class="fg-section">
+      <div class="fg-section-title">
+        <span>年度最高与最低值</span>
+        <span class="fg-info-icon" aria-hidden="true">i</span>
+      </div>
+      <dl class="fg-gauge-extremes" aria-label="年度最高与最低值">
+        <div
+          v-for="item in yearlyExtremes"
+          :key="item.key"
+          class="fg-history-row"
+        >
+          <dt>
+            {{ item.label }}<span v-if="item.date"> ({{ item.date }})</span>
+          </dt>
+          <dd v-if="item.info" class="fg-history-val">
+            <i
+              class="fg-pill"
+              :style="{ backgroundColor: item.info.color }"
+              aria-hidden="true"
+            ></i>
+            <span class="fg-val-label">{{ item.info.label }}</span>
+            <strong class="fg-val-score">{{ item.info.score }}</strong>
+          </dd>
+          <dd v-else class="fg-history-empty">—</dd>
+        </div>
+      </dl>
     </div>
   </div>
 </template>
