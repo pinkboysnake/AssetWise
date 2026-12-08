@@ -215,6 +215,8 @@ function lineChart(labels, series) {
     CHART.top + (1 - value / max) * (CHART.height - CHART.top - CHART.bottom);
   const every = Math.ceil(labels.length / 12);
   return {
+    xs: labels.map((_, i) => x(i)),
+    rawLabels: labels,
     lines: series.map((item) => ({
       ...item,
       points: item.values.map((value, i) => `${x(i)},${y(value)}`).join(" "),
@@ -227,6 +229,49 @@ function lineChart(labels, series) {
     labels: labels
       .map((label, i) => ({ x: x(i), label }))
       .filter((_, i) => i % every === 0),
+  };
+}
+const hover = ref({ trend: null, daily: null });
+function onChartMove(event, key, chart) {
+  const rect = event.currentTarget.getBoundingClientRect();
+  if (!rect.width || !chart.xs.length) return;
+  const svgX = ((event.clientX - rect.left) / rect.width) * CHART.width;
+  if (svgX < CHART.left - 16 || svgX > CHART.width - CHART.right + 16) {
+    hover.value[key] = null;
+    return;
+  }
+  let best = 0;
+  let minDiff = Math.abs(chart.xs[0] - svgX);
+  for (let i = 1; i < chart.xs.length; i += 1) {
+    const diff = Math.abs(chart.xs[i] - svgX);
+    if (diff < minDiff) {
+      minDiff = diff;
+      best = i;
+    }
+  }
+  hover.value[key] = best;
+}
+function onChartLeave(key) {
+  hover.value[key] = null;
+}
+function tooltipData(key, chart) {
+  const index = hover.value[key];
+  if (index == null || index < 0 || index >= chart.rawLabels.length)
+    return null;
+  const x = chart.xs[index];
+  const items = chart.lines.map((line) => ({
+    name: line.name,
+    color: line.color,
+    value: line.dots[index].value,
+    y: line.dots[index].y,
+  }));
+  const topY = Math.min(...items.map((item) => item.y));
+  return {
+    label: chart.rawLabels[index],
+    items,
+    leftPct: (x / CHART.width) * 100,
+    topPct: Math.min(Math.max((topY / CHART.height) * 100, 12), 70),
+    flip: x / CHART.width > 0.65,
   };
 }
 const trendChart = computed(() => {
@@ -637,59 +682,99 @@ const insights = computed(() => {
           <h3>{{ panel.title }}</h3>
           <p v-if="panel.hint" class="bill-note">{{ panel.hint }}</p>
           <template v-else>
-            <svg
-              :viewBox="`0 0 ${CHART.width} ${CHART.height}`"
-              class="bill-chart"
-              role="img"
-              :aria-label="panel.title"
-            >
-              <g v-for="tick in panel.chart.ticks" :key="tick.label">
-                <line
-                  :x1="CHART.left"
-                  :x2="CHART.width - CHART.right"
-                  :y1="tick.y"
-                  :y2="tick.y"
-                  class="bill-chart-grid"
-                />
+            <div class="bill-chart-wrap">
+              <svg
+                :viewBox="`0 0 ${CHART.width} ${CHART.height}`"
+                class="bill-chart"
+                role="img"
+                :aria-label="panel.title"
+                @mousemove="onChartMove($event, panel.key, panel.chart)"
+                @mouseleave="onChartLeave(panel.key)"
+              >
+                <g v-for="tick in panel.chart.ticks" :key="tick.label">
+                  <line
+                    :x1="CHART.left"
+                    :x2="CHART.width - CHART.right"
+                    :y1="tick.y"
+                    :y2="tick.y"
+                    class="bill-chart-grid"
+                  />
+                  <text
+                    :x="CHART.left - 6"
+                    :y="tick.y + 3"
+                    text-anchor="end"
+                    class="bill-chart-axis"
+                  >
+                    {{ tick.label }}
+                  </text>
+                </g>
                 <text
-                  :x="CHART.left - 6"
-                  :y="tick.y + 3"
-                  text-anchor="end"
+                  v-for="label in panel.chart.labels"
+                  :key="label.label"
+                  :x="label.x"
+                  :y="CHART.height - 6"
+                  text-anchor="middle"
                   class="bill-chart-axis"
                 >
-                  {{ tick.label }}
+                  {{ label.label }}
                 </text>
-              </g>
-              <text
-                v-for="label in panel.chart.labels"
-                :key="label.label"
-                :x="label.x"
-                :y="CHART.height - 6"
-                text-anchor="middle"
-                class="bill-chart-axis"
-              >
-                {{ label.label }}
-              </text>
-              <g v-for="line in panel.chart.lines" :key="line.name">
-                <polyline
-                  :points="line.points"
-                  fill="none"
-                  :stroke="line.color"
-                  stroke-width="2"
-                  stroke-linejoin="round"
+                <line
+                  v-if="tooltipData(panel.key, panel.chart)"
+                  :x1="panel.chart.xs[hover[panel.key]]"
+                  :x2="panel.chart.xs[hover[panel.key]]"
+                  :y1="CHART.top"
+                  :y2="CHART.height - CHART.bottom"
+                  class="bill-chart-crosshair"
                 />
-                <circle
-                  v-for="(dot, index) in line.dots"
-                  :key="index"
-                  :cx="dot.x"
-                  :cy="dot.y"
-                  r="2.5"
-                  :fill="line.color"
+                <g v-for="line in panel.chart.lines" :key="line.name">
+                  <polyline
+                    :points="line.points"
+                    fill="none"
+                    :stroke="line.color"
+                    stroke-width="2"
+                    stroke-linejoin="round"
+                  />
+                  <circle
+                    v-for="(dot, index) in line.dots"
+                    :key="index"
+                    :cx="dot.x"
+                    :cy="dot.y"
+                    :r="hover[panel.key] === index ? 4.5 : 2.5"
+                    :fill="line.color"
+                    :stroke="
+                      hover[panel.key] === index ? 'var(--surface)' : 'none'
+                    "
+                    :stroke-width="hover[panel.key] === index ? 1.5 : 0"
+                  >
+                    <title>{{ line.name }} {{ money(dot.value) }}</title>
+                  </circle>
+                </g>
+              </svg>
+              <div
+                v-if="tooltipData(panel.key, panel.chart)"
+                class="bill-chart-tooltip"
+                :class="{ left: tooltipData(panel.key, panel.chart).flip }"
+                :style="{
+                  left: `${tooltipData(panel.key, panel.chart).leftPct}%`,
+                  top: `${tooltipData(panel.key, panel.chart).topPct}%`,
+                }"
+              >
+                <div class="bill-chart-tooltip-title">
+                  {{ tooltipData(panel.key, panel.chart).label }}
+                </div>
+                <div
+                  v-for="item in tooltipData(panel.key, panel.chart).items"
+                  :key="item.name"
+                  class="bill-chart-tooltip-row"
                 >
-                  <title>{{ line.name }} {{ money(dot.value) }}</title>
-                </circle>
-              </g>
-            </svg>
+                  <span
+                    ><i :style="{ background: item.color }"></i
+                    >{{ item.name }}</span
+                  >
+                  <strong>{{ money(item.value) }}</strong>
+                </div>
+              </div>
+            </div>
             <ul class="bill-legend bill-chart-legend">
               <li v-for="line in panel.chart.lines" :key="line.name">
                 <i :style="{ background: line.color }"></i>
@@ -891,18 +976,73 @@ const insights = computed(() => {
 .bill-insights {
   grid-column: 1 / -1;
 }
+.bill-chart-wrap {
+  position: relative;
+}
 .bill-chart {
   width: 100%;
   height: auto;
   display: block;
+  cursor: crosshair;
 }
 .bill-chart-grid {
   stroke: var(--border);
   stroke-width: 1;
 }
+.bill-chart-crosshair {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+  pointer-events: none;
+}
 .bill-chart-axis {
   fill: var(--muted);
   font-size: 10px;
+}
+.bill-chart-tooltip {
+  position: absolute;
+  z-index: 10;
+  min-width: 132px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px #0004;
+  pointer-events: none;
+  transform: translate(10px, -50%);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.bill-chart-tooltip.left {
+  transform: translate(calc(-100% - 10px), -50%);
+}
+.bill-chart-tooltip-title {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.bill-chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.bill-chart-tooltip-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bill-chart-tooltip-row i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.bill-chart-tooltip-row strong {
+  font-variant-numeric: tabular-nums;
 }
 .bill-legend.bill-chart-legend {
   display: flex;
