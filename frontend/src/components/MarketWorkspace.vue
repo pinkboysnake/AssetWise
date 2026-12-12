@@ -27,6 +27,7 @@ import {
   Moon,
   PanelRightClose,
   PanelRightOpen,
+  PieChart,
   Plus,
   Receipt,
   RefreshCw,
@@ -37,6 +38,7 @@ import {
   Table2,
   Target,
   TrendingUp,
+  Wallet,
   ZoomIn,
   ZoomOut,
 } from "lucide-vue-next";
@@ -50,6 +52,8 @@ import CorrelationView from "./CorrelationView.vue";
 import FxRates from "./FxRates.vue";
 import FedImpact from "./FedImpact.vue";
 import FinvizMap from "./FinvizMap.vue";
+import PaperTrading from "./PaperTrading.vue";
+import PortfolioAnalysis from "./PortfolioAnalysis.vue";
 import {
   fetchFearGreed,
   fetchNAS100Data,
@@ -82,6 +86,8 @@ const view = ref("chart");
 const navigationItems = [
   { id: "chart", label: "行情图表", icon: CandlestickChart },
   { id: "strategy", label: "交易策略", icon: Target },
+  { id: "paper", label: "模拟盘", icon: Wallet },
+  { id: "portfolio", label: "持仓分析", icon: PieChart },
   { id: "data", label: "历史数据", icon: Table2 },
   { id: "correlation", label: "相关系数", icon: ScatterChart },
   { id: "bill", label: "账单分析", icon: Receipt },
@@ -166,8 +172,23 @@ function keyNavigationMove(event, id) {
   nextTick(() => button.focus());
 }
 const pageView = computed(() =>
-  ["bill", "treasury", "correlation", "fx", "fed", "finviz"].includes(view.value),
+  [
+    "paper",
+    "portfolio",
+    "bill",
+    "treasury",
+    "correlation",
+    "fx",
+    "fed",
+    "finviz",
+  ].includes(view.value),
 );
+function openPaperSymbolInChart(targetSymbol) {
+  if (targetSymbol && isValidSymbol(targetSymbol)) {
+    symbol.value = targetSymbol;
+  }
+  view.value = "chart";
+}
 const strategyName = ref("");
 const strategyDescription = ref(null);
 const measureMode = ref(false);
@@ -1485,6 +1506,18 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <PaperTrading
+      v-if="view === 'paper'"
+      :watchlist="watchlist"
+      :all-symbols="allSymbols"
+      :active-symbol="symbol"
+      @open-chart="openPaperSymbolInChart"
+    />
+    <PortfolioAnalysis
+      v-if="view === 'portfolio'"
+      @open-chart="openPaperSymbolInChart"
+      @open-paper="view = 'paper'"
+    />
     <BillAnalysis v-if="view === 'bill'" />
     <TreasuryYields v-if="view === 'treasury'" :theme="theme" />
     <CorrelationView v-if="view === 'correlation'" />
