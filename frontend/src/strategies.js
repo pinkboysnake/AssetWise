@@ -441,6 +441,42 @@ function align(dates, rows) {
   return out;
 }
 
+// 只为当前选中的策略展开逐日明细。图表标记可能包含未成交的信号，不能用它们重算择时收益。
+function capitalHistory({ series, start }, curve, events) {
+  const byDate = new Map(events.map((event) => [event.date, event]));
+  let holding = false;
+  return curve.map((equity, offset) => {
+    const { date, close } = series[start + offset];
+    const event = byDate.get(date);
+    if (event) holding = event.holding;
+    return {
+      date, close, equity,
+      signal: event?.signal ?? (holding ? "持有" : "等待"),
+      action: event?.action ?? (holding ? "不操作" : "空仓"),
+      side: event?.side,
+    };
+  });
+}
+
+function dcaHistory({ series, start }, orders, stops = []) {
+  const byDate = new Map(orders.map((order) => [order.date, order.amount ?? DCA_AMOUNT]));
+  const stopped = new Set(stops.map((point) => point.date));
+  let shares = 0;
+  return series.slice(start).map(({ date, close }) => {
+    const amount = byDate.get(date) ?? 0;
+    const stop = stopped.has(date);
+    shares += (amount > 0 ? amount * (1 - FEE_RATE) : amount) / close;
+    return {
+      date, close, equity: shares * close,
+      signal: amount > 0 ? "定投" : amount < 0 ? "超出目标" : stop ? "停止定投" : shares ? "持有" : "等待",
+      action: amount > 0 ? `投入 ${money(amount)} 元`
+        : amount < 0 ? `卖出取回 ${money(-amount * (1 - FEE_RATE))} 元`
+        : shares ? "不操作" : "空仓",
+      side: amount > 0 ? "buy" : amount < 0 ? "sell" : stop ? "stop" : null,
+    };
+  });
+}
+
 function runSignals(ctx, decide) {
   const { series, start, growth } = ctx;
   let cash = CAPITAL;
@@ -484,7 +520,7 @@ function runSignals(ctx, decide) {
   };
 }
 
-function timingCard(ctx, { name, tag, group, result }) {
+function timingCard(ctx, { name, tag, group, result, cross = false }) {
   const last = ctx.series.at(-1);
   const ret = result.equity / CAPITAL - 1;
   const { annualized, sharpe } = capitalMetrics(
@@ -509,6 +545,14 @@ function timingCard(ctx, { name, tag, group, result }) {
     payoffRatio: ratio,
     buys: result.buys,
     sells: result.sells,
+    history: () => capitalHistory(ctx, result.curve, [
+      ...result.buys.map(({ date }) => ({
+        date, signal: cross ? "金叉" : "买入", action: "全仓买入", holding: true, side: "buy",
+      })),
+      ...result.sells.map(({ date }) => ({
+        date, signal: cross ? "死叉" : "卖出", action: "全部卖出", holding: false, side: "sell",
+      })),
+    ]),
     latest: open
       ? {
           type: "buy",
@@ -556,7 +600,7 @@ function crossCard(ctx, name, tag, fast, slow) {
       fast[i] > slow[i]
     );
   });
-  return timingCard(ctx, { name, tag, group: "趋势类", result });
+  return timingCard(ctx, { name, tag, group: "趋势类", result, cross: true });
 }
 
 function turtleCard(ctx) {
@@ -726,6 +770,14 @@ function pairCard(ctx) {
     payoffRatio: ratio,
     buys,
     sells,
+    history: () => capitalHistory(ctx, curve, [...buys, ...sells].map(({ date, action }) => {
+      const opening = action === "buy" || action === "short";
+      return {
+        date, holding: opening, signal: opening ? "开仓" : "平仓",
+        action: opening ? sideText(action === "buy" ? 1 : -1) : "双边平仓",
+        side: action === "buy" || action === "cover" ? "buy" : "sell",
+      };
+    })),
     latest: side
       ? {
           type: "buy",
@@ -905,6 +957,12 @@ function rotationCard(ctx, { name, tag, group, result }) {
     annualized,
     profit: result.equity - CAPITAL,
     payoffRatio: ratio,
+    history: () => capitalHistory(ctx, result.curve, result.segments
+      .filter((segment, index) => index > 0 || segment.asset)
+      .map(({ start, asset }) => ({
+        date: dates[start], holding: !!asset, side: asset ? "buy" : "sell",
+        signal: asset ? "轮动" : "退出", action: asset ? `转入 ${asset.label}` : "转为现金",
+      }))),
     buys: own.map((segment) => ({
       date: dates[segment.start],
       price: series[segment.start].close,
@@ -1046,6 +1104,7 @@ function valueAveragingCard(ctx) {
   ]);
   return {
     name: "价值平均定投·每月2000元",
+    history: () => dcaHistory(ctx, ops),
     tag: "目标市值每月增加2000元，月初补足差额、超出部分卖出",
     group: "定投类",
     return: ret,
@@ -1139,6 +1198,17 @@ function gridCard(ctx) {
   const { annualized, sharpe } = capitalMetrics(ctx, equity, curve);
   return {
     name: "网格交易·5%",
+    history: () => {
+      let balance = 0;
+      return capitalHistory(ctx, curve, trades.map(({ date, count, initial }) => {
+        balance += count;
+        return {
+          date, holding: balance > 0, side: count > 0 ? "buy" : "sell",
+          signal: initial ? "建仓" : count > 0 ? "下穿网格" : "上穿网格",
+          action: `${count > 0 ? "买入" : "卖出"} ${Math.abs(count)} 格`,
+        };
+      }));
+    },
     tag: "以区间首日收盘价为基准，每跌5%买1格、每涨5%卖1格（每格1000元），初始半仓",
     group: "仓位管理类",
     return: ret,
@@ -1238,6 +1308,11 @@ function weightCard(ctx, { name, tag, result }) {
     return: ret,
     annualized,
     profit: result.equity - CAPITAL,
+    history: () => capitalHistory(ctx, result.curve, result.changes.map(({ date, weight, amount }) => ({
+      date, holding: weight > 0, side: amount > 0 ? "buy" : "sell",
+      signal: `目标 ${(weight * 100).toFixed(1)}%`,
+      action: `${amount > 0 ? "买入" : "卖出"} ${money(Math.abs(amount))} 元`,
+    }))),
     buys: result.buys,
     sells: result.sells,
     latest: {
@@ -2032,6 +2107,7 @@ function gradientDcaCard(ctx) {
   const days = dayRows.length;
   return {
     name: "我的策略·均线梯度定投",
+    history: () => dcaHistory(ctx, dayRows),
     tag: `每日100元 ± 25×低于/高于MA20·60·120 (${minAmount}~${maxAmount}元)`,
     group: "定投类",
     return: ret,
@@ -2542,5 +2618,9 @@ export function buildStrategies({
     targetVolCard(ctx),
     lowVolCard(ctx),
     multiFactorCard(ctx),
-  ].filter(Boolean);
+  ].filter(Boolean).map((card) => {
+    if (card.group === "定投类" && !card.history)
+      card.history = () => dcaHistory(ctx, card.buys, card.sells);
+    return card;
+  });
 }

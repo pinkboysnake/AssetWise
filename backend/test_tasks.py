@@ -100,6 +100,27 @@ async def yahoo_response(payload, status=200):
             await tasks.close_http()
 
 
+class FundNavTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fund_history_and_quotes_use_shanghai_nav_dates(self):
+        text = ('var Data_netWorthTrend = [{"x":1579536000000,"y":1.0},'
+                '{"x":1579708800000,"y":1.0002}];')
+        async with yahoo_response(lambda _: httpx.Response(200, text=text)) as requests:
+            snapshot = await tasks.get_stock_snapshot("008163", "max")
+            quotes = await tasks.get_quotes_batch(["008163"], "1d")
+        self.assertEqual([str(req.url) for req in requests], [tasks.FUND_URL] * 2)
+        self.assertEqual(snapshot["source"], "天天基金")
+        self.assertEqual([row["date"] for row in snapshot["data"]], ["2020-01-21", "2020-01-23"])
+        self.assertEqual(len(quotes["008163"]), 1)
+        self.assertEqual(quotes["008163"][0]["close"], 1.0002)
+
+    async def test_fund_rejects_hourly_and_invalid_nav(self):
+        async with yahoo_response(lambda _: httpx.Response(200, text="var Data_netWorthTrend = [];")):
+            with self.assertRaises(ValueError):
+                await _history("008163", "1mo", "1h")
+            with self.assertRaisesRegex(RuntimeError, "天天基金"):
+                await _history("008163", "1mo")
+
+
 class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_correlation_snapshot_is_compact_complete_and_cached(self):
         today = datetime.now(tasks.ZoneInfo("America/New_York")).date()

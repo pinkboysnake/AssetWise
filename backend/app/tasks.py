@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import math
 import re
@@ -19,6 +20,9 @@ from app.database import load_latest, load_rows, upsert_rows
 
 logger = logging.getLogger(__name__)
 SOURCE = "Yahoo Finance"
+FUND_SYMBOL = "008163"
+FUND_URL = f"https://fund.eastmoney.com/pingzhongdata/{FUND_SYMBOL}.js"
+FUND_SOURCE = "天天基金"
 KLINE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 BACKUP_KLINE_URL = "https://query2.finance.yahoo.com/v8/finance/chart"
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
@@ -135,6 +139,8 @@ def _expected_data_date(symbol, now=None):
 
 def _is_live(symbol: str) -> bool:
     """美股盘中、加密货币、外汇与期货行情在持续变化"""
+    if symbol == FUND_SYMBOL:
+        return False
     return _market_open() or "-USD" in symbol or symbol.endswith(("=X", "=F"))
 
 
@@ -289,11 +295,39 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d", *, base_u
     return rows, metadata
 
 
-def _clip(rows: list[dict], period: str) -> list[dict]:
-    """按周期裁剪数据库读出的行"""
+async def _fetch_fund_nav(period: str):
+    response = await _client.get(FUND_URL)
+    response.raise_for_status()
+    match = re.search(r"\bData_netWorthTrend\s*=\s*(\[.*?\])\s*;", response.text, re.S)
+    if not match:
+        raise ValueError("天天基金未返回单位净值")
+    zone = ZoneInfo("Asia/Shanghai")
+    today = datetime.now(zone).date().isoformat()
+    values = {}
+    for point in json.loads(match[1]):
+        date = datetime.fromtimestamp(point["x"] / 1000, zone).date().isoformat()
+        nav = point["y"]
+        if not math.isfinite(nav) or nav <= 0:
+            raise ValueError(f"{date} 单位净值无效")
+        if date <= today:
+            values[date] = nav
+    # 场外基金每天仅有一个净值，沿用行情行结构供缓存和周期聚合使用。
+    rows = [
+        {"date": date, "open": nav, "high": nav, "low": nav, "close": nav, "volume": 0}
+        for date, nav in sorted(values.items())
+    ]
+    rows = _clip(rows, period, FUND_SYMBOL)
+    if not rows:
+        raise ValueError("所选范围内没有基金净值")
+    return rows, {"source": FUND_SOURCE}
+
+
+def _clip(rows: list[dict], period: str, symbol: str = "") -> list[dict]:
+    """按标的所在时区裁剪日线"""
     if period in ("1d", "5d"):
         return rows[-(1 if period == "1d" else 5):]
-    start = _period_start(period, datetime.now(ZoneInfo("America/New_York")).date())
+    zone = ZoneInfo("Asia/Shanghai" if symbol == FUND_SYMBOL else "America/New_York")
+    start = _period_start(period, datetime.now(zone).date())
     return [row for row in rows if row["date"] >= start]
 
 
@@ -329,6 +363,8 @@ async def _history(symbol: str, period: str, interval: str = "1d", *, force_refr
     symbol = symbol.upper()
     if not _valid_symbol(symbol):
         raise ValueError("Invalid symbol")
+    if symbol == FUND_SYMBOL and interval != "1d":
+        raise ValueError("场外基金仅提供每日单位净值")
 
     is_live = _is_live(symbol)
     ttl_short = LIVE_TTL if is_live else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
@@ -363,11 +399,14 @@ async def _load_history(symbol, period, interval, ttl, is_live):
     if failure and monotonic() < failure["retry_at"]:
         return await _history_fallback(symbol, period, interval, failure)
 
-    error = RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试")
+    source = FUND_SOURCE if symbol == FUND_SYMBOL else SOURCE
+    error = RuntimeError(f"{source} 暂时无法提供该标的行情，请稍后重试")
     candidate = (failure or {}).get("candidate")
-    for base_url in (KLINE_URL, BACKUP_KLINE_URL):
+    for base_url in ((FUND_URL,) if symbol == FUND_SYMBOL else (KLINE_URL, BACKUP_KLINE_URL)):
         try:
-            if base_url == KLINE_URL:
+            if base_url == FUND_URL:
+                request = _fetch_fund_nav(period)
+            elif base_url == KLINE_URL:
                 request = _fetch_yahoo(symbol, period, interval)
             else:
                 request = _fetch_yahoo(symbol, period, interval, base_url=base_url)
@@ -385,9 +424,9 @@ async def _load_history(symbol, period, interval, ttl, is_live):
         ) as exc:
             # Python 3.10 中 asyncio.TimeoutError 不属于 OSError，且 str() 为空
             if isinstance(exc, asyncio.TimeoutError):
-                exc = RuntimeError("Yahoo Finance 请求超时")
+                exc = RuntimeError(f"{source} 请求超时")
             error = exc
-            logger.warning("Yahoo Finance request failed for %s: %s", symbol, _format_error(exc))
+            logger.warning("%s request failed for %s: %s", source, symbol, _format_error(exc))
             if isinstance(exc, ProviderCooldown):
                 break
             continue
@@ -415,7 +454,7 @@ async def _load_history(symbol, period, interval, ttl, is_live):
     attempts = (failure or {}).get("attempts", 0) + 1
     delay = min(60, 5 * 2 ** min(attempts - 1, 4))
     failure = {
-        "retry_at": max(monotonic() + delay, _provider_retry_at),
+        "retry_at": max(monotonic() + delay, 0 if symbol == FUND_SYMBOL else _provider_retry_at),
         "attempts": attempts,
         "error": _format_error(error),
         "candidate": candidate,
@@ -436,7 +475,7 @@ async def _history_fallback(symbol, period, interval, failure):
             fallback = await asyncio.wait_for(request, timeout=3)
         except Exception:
             logger.exception("行情回退读取数据库失败: %s", symbol)
-        fallback = _clip(fallback, period) if fallback else []
+        fallback = _clip(fallback, period, symbol) if fallback else []
     metadata = {"database_fallback": True}
     candidate = failure.get("candidate")
     if candidate and (not fallback or candidate[0][-1]["date"] > fallback[-1]["date"]):
@@ -446,7 +485,7 @@ async def _history_fallback(symbol, period, interval, failure):
     if known and (not fallback or known[1]["date"] >= fallback[-1]["date"]):
         merged = {row["date"]: row for row in fallback}
         merged[known[1]["date"]] = known[1]
-        fallback = _clip([merged[date] for date in sorted(merged)], period)
+        fallback = _clip([merged[date] for date in sorted(merged)], period, symbol)
         metadata = {**(known[2] or {}), "last_success_fallback": True}
     if fallback:
         return fallback, {
@@ -456,7 +495,8 @@ async def _history_fallback(symbol, period, interval, failure):
         }
     if "429" in failure["error"]:
         raise RuntimeError(failure["error"])
-    raise RuntimeError("Yahoo Finance 暂时无法提供该标的行情，请稍后重试")
+    source = FUND_SOURCE if symbol == FUND_SYMBOL else SOURCE
+    raise RuntimeError(f"{source} 暂时无法提供该标的行情，请稍后重试")
 
 
 def _data_status(rows, metadata, symbol):
@@ -473,7 +513,7 @@ def _data_status(rows, metadata, symbol):
         source = "Last known good"
         warning = f"行情更新失败，保留上次成功行情（截至 {data_date}）"
     else:
-        source = SOURCE
+        source = metadata.get("source", SOURCE)
     warning = warning or metadata.get("persistence_warning")
     return {
         "source": source,
@@ -603,6 +643,8 @@ async def get_quotes_batch(symbols: list[str], period: str = "5d"):
     if period in SHORT_PERIODS:
         missing = []
         for symbol in filter(_valid_symbol, symbols):
+            if symbol == FUND_SYMBOL:
+                continue
             ttl = LIVE_TTL if _is_live(symbol) else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
             cached = _read_market_cache(await cache.get(quote_key(symbol, period)), ttl, _is_live(symbol))
             if cached and not _freshness_warning(symbol, *cached) and not _older_than_known(symbol, *cached):

@@ -1,7 +1,10 @@
+export const FUND_SYMBOL = "008163";
+
 export const SYMBOL_NAMES = {
+  [FUND_SYMBOL]: "南方标普红利低波50ETF联接A",
   "^NDX": "纳斯达克100指数",
   "^GSPC": "标普500指数",
-  "^IRX": "美债13周收益率",
+  "^IRX": "美国3个月短期国债收益率（13周）",
   "^FVX": "美债5年收益率",
   "^TNX": "美债10年收益率",
   "^TYX": "美债30年收益率",
@@ -36,6 +39,12 @@ export const SYMBOL_NAMES = {
   "USDT-USD": "泰达币",
   "RWUSD-USD": "RWUSD",
 };
+
+export function matchesSymbol(symbol, query) {
+  const aliases = symbol === "^IRX" ? "美债13周收益率 3个月美债 美国短期国债 T-Bill" : "";
+  const keyword = query.trim().toLowerCase().replace(/[三仨]个月/g, "3个月");
+  return `${symbol} ${SYMBOL_NAMES[symbol] || ""} ${aliases}`.toLowerCase().includes(keyword);
+}
 
 // 与后端 tasks.SYMBOL_PATTERN 一致（数据库 symbol 列最长 16）
 export const isValidSymbol = (value) =>

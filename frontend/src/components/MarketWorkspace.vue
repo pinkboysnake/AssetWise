@@ -63,8 +63,8 @@ import {
   fetchSystemStatus,
 } from "../api/stockService";
 import { getStoredUser, logout } from "../api/authService";
-import { compact, number, percentText, price, signed, ticker } from "../format";
-import { SYMBOL_NAMES as names, isValidSymbol, tradingViewChartUrl } from "../symbols";
+import { compact, number, percentText, price as marketPrice, signed, ticker } from "../format";
+import { FUND_SYMBOL, SYMBOL_NAMES as names, isValidSymbol, matchesSymbol, tradingViewChartUrl } from "../symbols";
 import { DEFAULT_THEME, THEME_OPTIONS } from "../theme";
 import { marketMetrics } from "../strategies";
 import {
@@ -219,6 +219,24 @@ function openPaperSymbolInChart(targetSymbol) {
 }
 const strategyName = ref("");
 const strategyDescription = ref(null);
+const historySignalsOnly = ref(false);
+const historyPage = ref(0);
+const historyPageSize = 10;
+const historyRows = computed(() => {
+  const history = strategyDescription.value?.history || [];
+  return historySignalsOnly.value ? history.filter((row) => row.side) : history;
+});
+const historyPages = computed(() => Math.ceil(historyRows.value.length / historyPageSize));
+const historySlice = computed(() => {
+  const end = historyRows.value.length - historyPage.value * historyPageSize;
+  return historyRows.value.slice(Math.max(0, end - historyPageSize), end);
+});
+watch([symbol, period, () => strategyDescription.value?.name, historySignalsOnly], () => {
+  historyPage.value = 0;
+});
+watch(historyPages, (count) => {
+  if (historyPage.value >= count) historyPage.value = 0;
+});
 const measureMode = ref(false);
 const measureResult = ref(null);
 const showVolume = ref(true);
@@ -346,6 +364,10 @@ if (!readStorage("assetwise.favorites.asia-uk")) {
   for (const code of ["^FTSE", "^N225", "^KS11"])
     if (!favorites.value.includes(code)) favorites.value.push(code);
 }
+if (!readStorage("assetwise.favorites.008163")) {
+  writeStorage("assetwise.favorites.008163", "1");
+  if (!favorites.value.includes(FUND_SYMBOL)) favorites.value.push(FUND_SYMBOL);
+}
 const symbols = ref(["^NDX"]);
 const loadedCustomSymbols = readJsonStorage("assetwise.symbols.custom", []);
 const customSymbols = ref(
@@ -357,7 +379,7 @@ watch(
   { deep: true },
 );
 const allSymbols = computed(() => [
-  ...new Set([...symbols.value, ...customSymbols.value]),
+  ...new Set([...symbols.value, FUND_SYMBOL, ...customSymbols.value]),
 ]);
 const rows = ref([]);
 const strategyRows = ref([]);
@@ -606,11 +628,22 @@ const periods = [
   { value: "30y", label: "30年" },
 ];
 const title = computed(() => names[symbol.value] || symbol.value);
+const isFund = computed(() => symbol.value === FUND_SYMBOL);
+const price = (value, code = symbol.value) =>
+  code === FUND_SYMBOL ? number(value, 4) : marketPrice(value);
+const priceChange = computed(() => {
+  const value = quote.value?.change;
+  return isFund.value && Number.isFinite(value)
+    ? `${value > 0 ? "+" : ""}${number(value, 4)}`
+    : signed(value);
+});
 const isIndex = (value) => value.startsWith("^");
+const isTreasury = (value) => ["^IRX", "^FVX", "^TNX", "^TYX"].includes(value);
 const exchangeOf = (value) =>
+  value === FUND_SYMBOL ? "场外基金" :
   value.endsWith("-USD")
     ? "CRYPTO"
-    : ["^IRX", "^FVX", "^TNX", "^TYX"].includes(value)
+    : isTreasury(value)
       ? "US Treasury"
       : value === "^FTSE"
         ? "LSE"
@@ -658,9 +691,7 @@ const filtered = computed(() =>
   allSymbols.value.filter(
     (value) =>
       (search.value.trim() || favorites.value.includes(value)) &&
-      `${value} ${names[value] || ""}`
-        .toLowerCase()
-        .includes(search.value.toLowerCase()),
+      matchesSymbol(value, search.value),
   ),
 );
 // 搜索框里输入了列表外的合法代码时，可直接添加
@@ -1348,7 +1379,7 @@ onUnmounted(() => {
         </button>
       </div>
       <a
-        v-if="view === 'chart' || view === 'strategy'"
+        v-if="!isFund && (view === 'chart' || view === 'strategy')"
         class="tool-button"
         :href="tradingViewChartUrl(symbol, interval)"
         target="_blank"
@@ -1405,7 +1436,7 @@ onUnmounted(() => {
               />
             </div>
           </div>
-          <div class="indicator-row">
+          <div v-if="!isFund" class="indicator-row">
             <label class="indicator-option">
               <input v-model="showVolume" type="checkbox" /><BarChart3
                 :size="15"
@@ -1655,7 +1686,9 @@ onUnmounted(() => {
                 {{ ticker(symbol) }}<span>·</span>{{ intervalName
                 }}<span>·</span
                 >{{
-                  isIndex(symbol)
+                  isFund ? "单位净值 / CNY（未复权）" : isTreasury(symbol)
+                    ? "年化收益率 / %"
+                    : isIndex(symbol)
                     ? "指数 / 点"
                     : symbol.endsWith("-USD")
                       ? "加密货币 / USD"
@@ -1679,9 +1712,9 @@ onUnmounted(() => {
             class="instrument-price"
             :class="rising ? 'positive' : 'negative'"
           >
-            <strong>{{ price(latest?.close) }}</strong
+            <strong>{{ price(latest?.close) }}{{ isTreasury(symbol) && latest ? "%" : "" }}</strong
             ><span
-              >{{ signed(quote?.change) }}
+              >{{ priceChange }}
               <span v-if="Number.isFinite(quote?.percent)"
                 >({{ signed(quote.percent) }}%)</span
               ></span
@@ -1697,7 +1730,7 @@ onUnmounted(() => {
           <div class="ohlc-strip">
             <span class="bar-date">{{ activeBar?.date || "—" }}</span
             ><span
-              v-for="item in [
+              v-for="item in isFund ? [{ key: 'close', name: '净值' }] : [
                 { key: 'open', name: '开' },
                 { key: 'high', name: '高' },
                 { key: 'low', name: '低' },
@@ -1717,16 +1750,18 @@ onUnmounted(() => {
                 :key="item.period"
                 class="average-label"
                 :style="{ color: item.color }"
-                >MA{{ item.period }} <b>{{ number(item.value) }}</b></span
+                >MA{{ item.period }} <b>{{ number(item.value, isFund ? 4 : 2) }}</b></span
               ></template
             >
           </div>
           <div class="plot-area">
             <CandleChart
+              :key="isFund ? 'nav' : 'candles'"
+              :nav-line="isFund"
               ref="chartRef"
               :bars="bars"
               :interval="interval"
-              :show-volume="showVolume"
+              :show-volume="showVolume && !isFund"
               :show-average="showAverage"
               :average-periods="indicatorParams.ma"
               :show-crosshair="showCrosshair"
@@ -1771,7 +1806,7 @@ onUnmounted(() => {
               }}<span>{{ exchangeOf(symbol) }} · {{ intervalName }}</span>
             </div>
             <div
-              v-if="showVolume && bars.length"
+              v-if="!isFund && showVolume && bars.length"
               class="volume-legend"
               :style="legendOffset(18, showRsi, showKdj, showDmi)"
             >
@@ -1868,23 +1903,29 @@ onUnmounted(() => {
               <thead>
                 <tr>
                   <th>日期</th>
-                  <th>开盘</th>
-                  <th>最高</th>
-                  <th>最低</th>
-                  <th>收盘</th>
-                  <th>成交量</th>
+                  <th v-if="isFund">单位净值</th>
+                  <template v-else>
+                    <th>开盘</th>
+                    <th>最高</th>
+                    <th>最低</th>
+                    <th>收盘</th>
+                    <th>成交量</th>
+                  </template>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="row in recentRows" :key="row.date">
                   <td>{{ row.date }}</td>
-                  <td>{{ price(row.open) }}</td>
-                  <td>{{ price(row.high) }}</td>
-                  <td>{{ price(row.low) }}</td>
-                  <td :class="row.close >= row.open ? 'positive' : 'negative'">
-                    {{ price(row.close) }}
-                  </td>
-                  <td>{{ compact(row.volume) }}</td>
+                  <td v-if="isFund">{{ price(row.close) }}</td>
+                  <template v-else>
+                    <td>{{ price(row.open) }}</td>
+                    <td>{{ price(row.high) }}</td>
+                    <td>{{ price(row.low) }}</td>
+                    <td :class="row.close >= row.open ? 'positive' : 'negative'">
+                      {{ price(row.close) }}
+                    </td>
+                    <td>{{ compact(row.volume) }}</td>
+                  </template>
                 </tr>
               </tbody>
             </table>
@@ -2018,7 +2059,7 @@ onUnmounted(() => {
                 <span>最新交易日</span
                 ><strong>{{ latest?.date || "—" }}</strong>
               </div>
-              <div>
+              <div v-if="!isFund">
                 <span>当日开盘</span><strong>{{ price(latest?.open) }}</strong>
               </div>
               <div>
@@ -2029,7 +2070,7 @@ onUnmounted(() => {
                 <span>区间最低</span
                 ><strong class="negative">{{ price(rangeLow) }}</strong>
               </div>
-              <div>
+              <div v-if="!isFund">
                 <span>当日成交量</span
                 ><strong>{{ compact(latest?.volume) }}</strong>
               </div>
@@ -2043,6 +2084,51 @@ onUnmounted(() => {
               <h2>交易策略 · {{ strategyDescription.name }}</h2>
               <p>{{ strategyDescription.description }}</p>
               <span>点击策略卡片的“在上方图表显示买卖点”可同步切换图表和说明。</span>
+              <template v-if="strategyDescription.history?.length">
+                <h3>历史模拟明细</h3>
+                <p>
+                  {{ ticker(symbol) }} · 按交易日收盘后估值，已扣模拟手续费。
+                  {{ strategyDescription.isDca
+                    ? "定投资产为当日持仓市值，含追加投入，不含已取回资金。"
+                    : "初始资金 10,000 元，账户资产包含持仓和现金。" }}
+                </p>
+                <div class="simulation-controls">
+                  <label><input v-model="historySignalsOnly" type="checkbox" /> 仅看操作日</label>
+                  <span>共 {{ historyRows.length }} 条</span>
+                  <template v-if="historyPages > 1">
+                    <button :disabled="historyPage === historyPages - 1" @click="historyPage = historyPages - 1">最早</button>
+                    <button :disabled="historyPage === historyPages - 1" @click="historyPage++">前 10 条</button>
+                    <span>{{ historyPages - historyPage }} / {{ historyPages }}</span>
+                    <button :disabled="!historyPage" @click="historyPage--">后 10 条</button>
+                    <button :disabled="!historyPage" @click="historyPage = 0">最新</button>
+                  </template>
+                </div>
+                <div v-if="historySlice.length" class="table-scroll simulation-table">
+                  <table aria-label="策略历史模拟明细">
+                    <thead>
+                      <tr>
+                        <th>交易日期</th>
+                        <th>{{ isFund ? "单位净值" : isIndex(symbol) ? "指数价格" : "标的收盘价" }}</th>
+                        <th>{{ strategyDescription.name === "MACD金叉死叉" ? "MACD信号" : "策略信号" }}</th>
+                        <th>执行操作</th>
+                        <th>账户资产（元）</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="row in historySlice" :key="row.date">
+                        <td>{{ row.date }}</td>
+                        <td>{{ price(row.close) }}</td>
+                        <td :class="{ positive: row.side === 'buy', negative: row.side === 'sell' }">
+                          {{ row.signal }}
+                        </td>
+                        <td>{{ row.action }}</td>
+                        <td>{{ number(row.equity) }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p v-else>所选区间内没有操作，取消筛选可查看每日资产。</p>
+              </template>
               <h3>详细规则</h3>
               <ol>
                 <li v-for="rule in strategyDescription.rules" :key="rule">
@@ -2159,7 +2245,7 @@ onUnmounted(() => {
                       @click.stop="toggleFavorite(value)"
                     />{{ ticker(value) }}</span
                   ><small>{{ names[value] || "NASDAQ" }}</small></span
-                ><span class="watch-price">{{ price(quotes[value]?.close) }}</span
+                ><span class="watch-price">{{ price(quotes[value]?.close, value) }}</span
                 ><span
                   class="watch-change"
                   :class="
@@ -2201,10 +2287,10 @@ onUnmounted(() => {
           <h2>{{ title }}</h2>
           <div class="details-price" :class="rising ? 'positive' : 'negative'">
             {{ price(latest?.close)
-            }}<small>{{ isIndex(symbol) ? "点" : "USD" }}</small>
+            }}<small>{{ isFund ? "CNY" : isTreasury(symbol) ? "%" : isIndex(symbol) ? "点" : "USD" }}</small>
           </div>
           <div class="details-change" :class="rising ? 'positive' : 'negative'">
-            {{ signed(quote?.change)
+            {{ priceChange
             }}<span v-if="Number.isFinite(quote?.percent)">
               ({{ signed(quote.percent) }}%)</span
             >
@@ -2220,11 +2306,11 @@ onUnmounted(() => {
               <dt>交易日期</dt>
               <dd>{{ latest?.date || "—" }}</dd>
             </div>
-            <div>
+            <div v-if="!isFund">
               <dt>当日最高</dt>
               <dd>{{ price(latest?.high) }}</dd>
             </div>
-            <div>
+            <div v-if="!isFund">
               <dt>当日最低</dt>
               <dd>{{ price(latest?.low) }}</dd>
             </div>

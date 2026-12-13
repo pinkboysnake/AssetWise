@@ -16,6 +16,7 @@ import { adx, dmiForBars, kdj, rsi, rsiForBars } from "../strategies";
 import { oscillatorBand, oscillatorHeight } from "../chartLayout";
 
 const props = defineProps({
+  navLine: Boolean,
   bars: { type: Array, default: () => [] },
   interval: { type: String, default: "D" },
   showVolume: Boolean,
@@ -326,6 +327,7 @@ function update() {
   };
   candles.setData(
     props.bars.map((bar) => {
+      if (props.navLine) return { time: bar.date, value: bar.close };
       const colors = zoneColors[zoneByDate.get(bar.date)?.zone];
       return {
         time: bar.date,
@@ -535,7 +537,13 @@ onMounted(() => {
       vertTouchDrag: false,
     },
   });
-  candles = chart.addSeries(CandlestickSeries, candleOptions());
+  candles = props.navLine
+    ? chart.addSeries(LineSeries, {
+        color: themePalette(props.theme)["chart-blue"],
+        lineWidth: 2,
+        priceFormat: { type: "price", precision: 4, minMove: 0.0001 },
+      })
+    : chart.addSeries(CandlestickSeries, candleOptions());
   volume = chart.addSeries(HistogramSeries, {
     priceFormat: { type: "volume" },
     priceScaleId: "volume",
@@ -708,6 +716,7 @@ onMounted(() => {
     lastHoverDate = date;
     emit("hover", {
       ...bar,
+      close: props.navLine ? bar.value : bar.close,
       volume: event.seriesData.get(volume)?.value,
       date,
     });
@@ -746,7 +755,7 @@ watch(
     if (!chart) return;
     const palette = themePalette(props.theme);
     chart.applyOptions(colors());
-    candles.applyOptions(candleOptions());
+    candles.applyOptions(props.navLine ? { color: palette["chart-blue"] } : candleOptions());
     macdDif.applyOptions({ color: palette["chart-gold"] });
     macdDea.applyOptions({ color: palette["chart-blue"] });
     rsiLine.applyOptions({ color: palette["chart-violet"] });

@@ -162,6 +162,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .strategy-description dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px 20px; font-size: 11px; line-height: 1.6; }
 .strategy-description dt { font-weight: 500; }
 .strategy-description dd { margin: 3px 0 0; color: var(--muted); }
+.simulation-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 11px; }
+.simulation-controls label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.simulation-controls button { padding: 4px 6px; border-radius: 4px; color: var(--text); }
+.simulation-controls button:hover:not(:disabled) { background: var(--hover); }
+.simulation-controls button:disabled { opacity: .45; cursor: default; }
+.strategy-description .simulation-table :is(th, td) { padding: 6px 8px; }
+.strategy-description .simulation-table :is(th, td):first-child { text-align: left; }
 .summary-resize:focus-visible::after { background: var(--accent); }
 .summary-collapsed-label { display: block; padding: 8px 0 2px; color: var(--muted); font-size: 10px; text-align: center; }
 .watchlist-sidebar { position: relative; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); }

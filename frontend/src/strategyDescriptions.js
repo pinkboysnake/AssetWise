@@ -228,6 +228,8 @@ export function describeStrategy(item) {
   return {
     name: item.name,
     description: item.tag,
+    history: item.history?.(),
+    isDca: dca,
     rules: guide.rules,
     risk: guide.risk,
     execution: [

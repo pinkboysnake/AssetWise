@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isValidSymbol, SYMBOL_NAMES, tradingViewChartUrl } from "../src/symbols.js";
+import { isValidSymbol, matchesSymbol, SYMBOL_NAMES, tradingViewChartUrl } from "../src/symbols.js";
+
+test("美国三个月短期国债和原13周名称均能找到同一条收益率行情", () => {
+  for (const query of ["美国仨个月短期国债", "三个月美债", "美债13周收益率", "irx", "T-Bill"]) {
+    assert.equal(matchesSymbol("^IRX", query), true);
+    assert.equal(matchesSymbol("^TNX", query), false);
+  }
+});
 
 test("TradingView links carry the selected instrument and chart interval", () => {
   for (const [symbol, interval, expected] of [

@@ -343,6 +343,48 @@ test("every strategy marker matches its symbol's daily close and selected backte
   assert.deepEqual(mismatches, []);
 });
 
+test("MACD history uses executed crosses, marked holdings and net proceeds", () => {
+  const series = makeSeries(65, (i) => i < 60 ? 100 : [110, 120, 50, 50, 50][i - 60]);
+  const cards = buildStrategies({
+    series, windowStart: series[59].date, symbol: "AAPL", label: "Apple", reference: {},
+  });
+  const item = cards.find((card) => card.name === "MACD金叉死叉");
+  const history = describeStrategy(item).history;
+  assert.deepEqual(history.map((row) => row.date), series.slice(59).map((row) => row.date));
+  assert.deepEqual(history.map((row) => row.signal), ["等待", "金叉", "持有", "死叉", "等待", "等待"]);
+  assert.equal(history[0].equity, 10000);
+  assert.equal(history[1].action, "全仓买入");
+  assert.equal(history[1].equity, 9990);
+  assert.equal(history[2].equity, 9990 / 110 * 120);
+  assert.equal(history[3].action, "全部卖出");
+  assert.equal(history[3].equity, 9990 / 110 * 50 * 0.999);
+  assert.equal(history.at(-1).equity, history[3].equity);
+});
+
+test("daily history reconciles to each chartable strategy including cash interest and DCA flows", () => {
+  const series = makeSeries(1500, wave(0));
+  const cards = buildStrategies({
+    series, windowStart: series[800].date, symbol: "BTC-USD", label: "BTC",
+    reference: { ...reference(1500), "ETH-USD": makeSeries(1500, wave(1)) },
+  });
+  for (const item of cards.filter((card) => card.latest.type !== "info")) {
+    const history = describeStrategy(item).history;
+    assert.equal(history.length, 700, item.name);
+    assert.ok(history.every((row, i) => row.close === series[800 + i].close &&
+      Number.isFinite(row.equity) && row.signal && row.action), item.name);
+    if (item.group !== "定投类") {
+      assert.ok(Math.abs(history.at(-1).equity - 10000 - item.profit) < 1e-6, item.name);
+    } else {
+      const netInput = history.reduce((sum, row) => {
+        if (!["buy", "sell"].includes(row.side)) return sum;
+        const amount = Number(row.action.split(" ")[1].replaceAll(",", ""));
+        return sum + (row.side === "buy" ? amount : -amount);
+      }, 0);
+      assert.ok(Math.abs(history.at(-1).equity - netInput - (item.profit ?? 0)) < 0.1, item.name);
+    }
+  }
+});
+
 test("all chartable strategies have specific rules and a relevant, complete glossary", () => {
   const series = makeSeries(1500, wave(0));
   const strategies = buildStrategies({

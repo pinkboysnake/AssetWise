@@ -576,6 +576,49 @@ test("strategy markers stay on the strategy page and follow range or interval ch
   assert.equal(state.description, null);
 });
 
+test("simulation table pages in date order, filters actions and follows the selected strategy", async () => {
+  const history = Array.from({ length: 23 }, (_, i) => ({
+    date: `2026-01-${String(i + 1).padStart(2, "0")}`,
+    close: 100, equity: i < 7 ? 10000 : 9990,
+    side: i === 7 ? "buy" : null,
+    signal: i === 7 ? "金叉" : i < 7 ? "等待" : "持有",
+    action: i === 7 ? "全仓买入" : i < 7 ? "空仓" : "不操作",
+  }));
+  const state = { ref, watch, computed, symbol: ref("^NDX"), period: ref("1y") };
+  const setup = descriptor.scriptSetup.content;
+  const first = setup.indexOf("const strategyDescription =");
+  const last = script.scriptSetupAst.find((node) => node.type === "ExpressionStatement" &&
+    node.expression.callee?.name === "watch" && node.expression.arguments[0]?.name === "historyPages");
+  vm.runInNewContext(`${setup.slice(first, last.end)}
+    Object.assign(this, { strategyDescription, historySignalsOnly, historyPage, historyRows, historyPages, historySlice });`, state);
+  state.strategyDescription.value = { name: "MACD金叉死叉", history };
+  await nextTick();
+  const template = descriptor.template.content.match(
+    /<section\s+v-if="view === 'strategy' && strategyDescription"[\s\S]*?<\/section>/,
+  )[0];
+  const render = () => renderToString(createSSRApp({
+    template,
+    setup: () => ({ ...state, view: "strategy", ticker: () => "NDX", isIndex: () => true, isFund: false, price: number, number }),
+  }));
+  const latest = await render();
+  assert.match(latest, /MACD信号[\s\S]*2026-01-14[\s\S]*2026-01-23/);
+  assert.doesNotMatch(latest, /2026-01-13/);
+  state.historyPage.value = 2;
+  assert.equal(state.historySlice.value.length, 3);
+  state.historySignalsOnly.value = true;
+  await nextTick();
+  const actions = await render();
+  assert.match(actions, /2026-01-08[\s\S]*金叉[\s\S]*全仓买入[\s\S]*9,990\.00/);
+  assert.doesNotMatch(actions, /不操作|空仓/);
+  state.historySignalsOnly.value = false;
+  await nextTick();
+  state.historyPage.value = 1;
+  state.strategyDescription.value = { name: "RSI超买超卖", history };
+  await nextTick();
+  assert.equal(state.historyPage.value, 0);
+  assert.doesNotMatch(await render(), /MACD信号/);
+});
+
 test("current strategy description renders below the market summary only on the strategy page", async () => {
   const template = descriptor.template.content;
   assert.match(template, /@describe="strategyDescription = \$event"/);
