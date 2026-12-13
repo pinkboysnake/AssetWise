@@ -116,6 +116,28 @@ const orderedNavigation = computed(() =>
     navigationItems.find((item) => item.id === id),
   ),
 );
+const mainNav = ref(null);
+const moreOpen = ref(false);
+const visibleCount = ref(0);
+const navigationGroups = computed(() => [
+  orderedNavigation.value.slice(0, visibleCount.value),
+  orderedNavigation.value.slice(visibleCount.value),
+]);
+let navObserver;
+function resizeNavigation() {
+  const nav = mainNav.value;
+  const gap = parseFloat(getComputedStyle(nav).columnGap);
+  const available = nav.clientWidth - nav.querySelector(".nav-more").offsetWidth;
+  let used = 0;
+  let count = 0;
+  for (const item of nav.querySelectorAll("[data-view]")) {
+    used += item.getBoundingClientRect().width + gap;
+    if (used > available || count === navigationItems.length - 1) break;
+    count++;
+  }
+  visibleCount.value = count;
+}
+watch(navigationOrder, resizeNavigation, { flush: "post" });
 const draggedNavigation = ref(null);
 const navigationDrop = ref(null);
 const navigationDropAfter = ref(false);
@@ -169,7 +191,13 @@ function keyNavigationMove(event, id) {
   if (!target) return;
   const button = event.currentTarget;
   reorderNavigation(id, target, direction > 0);
-  nextTick(() => button.focus());
+  nextTick(() => {
+    if (button.isConnected === false) {
+      const moved = mainNav.value.querySelector(`[data-view="${id}"]`);
+      moreOpen.value = !!moved.closest(".nav-overflow");
+      nextTick(() => moved.focus());
+    } else button.focus();
+  });
 }
 const pageView = computed(() =>
   [
@@ -1119,7 +1147,8 @@ watch([symbol, period], () => {
 watch(interval, () => {
   hovered.value = null;
 });
-function closeIndicatorMenu(event) {
+function closeMenus(event) {
+  if (!mainNav.value?.contains(event.target)) moreOpen.value = false;
   if (!indicatorMenu.value?.contains(event.target)) indicatorOpen.value = false;
 }
 async function refreshLive(force = false) {
@@ -1148,7 +1177,11 @@ function markOffline() {
   dataWarning.value = "网络已断开，当前显示上次取得的行情";
 }
 onMounted(() => {
-  document.addEventListener("pointerdown", closeIndicatorMenu);
+  navObserver = new ResizeObserver(resizeNavigation);
+  navObserver.observe(mainNav.value);
+  navObserver.observe(mainNav.value.querySelector(".nav-more"));
+  document.addEventListener("pointerdown", closeMenus);
+  document.addEventListener("focusin", closeMenus);
   document.addEventListener("visibilitychange", refreshVisible);
   window.addEventListener("online", refreshVisible);
   window.addEventListener("focus", refreshVisible);
@@ -1185,7 +1218,9 @@ onMounted(() => {
 onUnmounted(() => {
   disposed = true;
   requestId++;
-  document.removeEventListener("pointerdown", closeIndicatorMenu);
+  navObserver.disconnect();
+  document.removeEventListener("pointerdown", closeMenus);
+  document.removeEventListener("focusin", closeMenus);
   document.removeEventListener("visibilitychange", refreshVisible);
   window.removeEventListener("online", refreshVisible);
   window.removeEventListener("focus", refreshVisible);
@@ -1204,31 +1239,48 @@ onUnmounted(() => {
         ><span class="brand-mark"><Activity :size="22" /></span
         ><strong>Asset<span>Wise</span></strong></a
       >
-      <nav class="main-nav" aria-label="工作区视图">
-        <button
-          v-for="item in orderedNavigation"
-          :key="item.id"
-          :data-view="item.id"
-          :class="{
-            active: view === item.id,
-            'nav-dragging': draggedNavigation === item.id,
-            'nav-drop-before':
-              navigationDrop === item.id && !navigationDropAfter,
-            'nav-drop-after': navigationDrop === item.id && navigationDropAfter,
-          }"
-          :aria-current="view === item.id ? 'page' : undefined"
-          :title="`${item.label}（拖动调整顺序）`"
-          draggable="true"
-          @click="view = item.id"
-          @dragstart="startNavigationDrag($event, item.id)"
-          @dragover="previewNavigationDrop($event, item.id)"
-          @dragleave="navigationDrop === item.id && (navigationDrop = null)"
-          @drop="dropNavigation($event, item.id)"
-          @dragend="endNavigationDrag"
-          @keydown="keyNavigationMove($event, item.id)"
-        >
-          <component :is="item.icon" :size="16" />{{ item.label }}
-        </button>
+      <nav class="main-nav" ref="mainNav" aria-label="工作区视图"
+        @keydown.esc="moreOpen = false; mainNav.querySelector('.nav-more').focus()"
+      >
+        <template v-for="(group, index) in navigationGroups" :key="index">
+          <button
+            v-if="index"
+            class="nav-more"
+            :class="{ active: group.some(item => item.id === view) }"
+            :aria-expanded="moreOpen"
+            aria-controls="nav-overflow"
+            @click="moreOpen = !moreOpen"
+            @dragenter="draggedNavigation && (moreOpen = true)"
+          >更多 <ChevronDown :size="14" /></button>
+          <div
+            :id="index ? 'nav-overflow' : undefined"
+            :class="index ? ['nav-overflow', { open: moreOpen }] : 'nav-primary'"
+          >
+            <button
+              v-for="item in group"
+              :key="item.id"
+              :data-view="item.id"
+              :class="{
+                active: view === item.id,
+                'nav-dragging': draggedNavigation === item.id,
+                'nav-drop-before': navigationDrop === item.id && !navigationDropAfter,
+                'nav-drop-after': navigationDrop === item.id && navigationDropAfter,
+              }"
+              :aria-current="view === item.id ? 'page' : undefined"
+              :title="`${item.label}（拖动调整顺序）`"
+              draggable="true"
+              @click="view = item.id; moreOpen = false"
+              @dragstart="startNavigationDrag($event, item.id)"
+              @dragover="previewNavigationDrop($event, item.id)"
+              @dragleave="navigationDrop === item.id && (navigationDrop = null)"
+              @drop="dropNavigation($event, item.id)"
+              @dragend="endNavigationDrag"
+              @keydown="keyNavigationMove($event, item.id)"
+            >
+              <component :is="item.icon" :size="16" />{{ item.label }}
+            </button>
+          </div>
+        </template>
       </nav>
       <div class="header-right">
         <span class="connection"

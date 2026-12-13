@@ -636,6 +636,9 @@ function navigationState(saved = null, blocked = false) {
   for (const icon of [
     "CandlestickChart",
     "Target",
+    "Wallet",
+    "PieChart",
+    "ChevronDown",
     "BarChart3",
     "Table2",
     "ScatterChart",
@@ -649,6 +652,11 @@ function navigationState(saved = null, blocked = false) {
     "navigationItems",
     "navigationOrder",
     "orderedNavigation",
+    "navigationGroups",
+    "mainNav",
+    "resizeNavigation",
+    "visibleCount",
+    "moreOpen",
     "draggedNavigation",
     "navigationDrop",
     "navigationDropAfter",
@@ -671,16 +679,37 @@ function navigationState(saved = null, blocked = false) {
     .join("\n");
   vm.createContext(state);
   vm.runInContext(
-    `${code}; Object.assign(this, { navigationOrder, orderedNavigation, draggedNavigation, navigationDrop, navigationDropAfter });`,
+    `${code}; Object.assign(this, { navigationOrder, orderedNavigation, navigationGroups, mainNav, visibleCount, moreOpen, draggedNavigation, navigationDrop, navigationDropAfter });`,
     state,
   );
   return state;
 }
 
+test("navigation reserves room for More and keeps all tabs accessible on resize", () => {
+  const state = navigationState();
+  state.getComputedStyle = () => ({ columnGap: "10px" });
+  state.mainNav.value = {
+    clientWidth: 160,
+    querySelector: () => ({ offsetWidth: 40 }),
+    querySelectorAll: () => state.orderedNavigation.value.map(() => ({
+      getBoundingClientRect: () => ({ width: 50 }),
+    })),
+  };
+  for (const [width, count] of [[160, 2], [159, 1], [40, 0], [1200, 10]]) {
+    state.mainNav.value.clientWidth = width;
+    state.resizeNavigation();
+    const [primary, more] = state.navigationGroups.value;
+    assert.equal(primary.length, count);
+    assert.deepEqual([...primary, ...more], [...state.orderedNavigation.value]);
+  }
+});
+
 test("navigation order restores valid saved tabs and recovers from malformed or blocked storage", () => {
   const defaults = [
     "chart",
     "strategy",
+    "paper",
+    "portfolio",
     "data",
     "correlation",
     "bill",
@@ -699,6 +728,8 @@ test("navigation order restores valid saved tabs and recovers from malformed or 
     "treasury",
     "chart",
     "strategy",
+    "paper",
+    "portfolio",
     "data",
     "correlation",
     "bill",
@@ -771,6 +802,7 @@ test("navigation drag supports insertion on either side without switching the se
   const blocked = navigationState(null, true);
   blocked.reorderNavigation("chart", "finviz", true);
   assert.equal(blocked.navigationOrder.value.at(-1), "chart");
+  state.visibleCount.value = 4;
   const template = descriptor.template.content.match(
     /<nav class="main-nav"[\s\S]*?<\/nav>/,
   )?.[0];
@@ -778,11 +810,15 @@ test("navigation drag supports insertion on either side without switching the se
   const html = await renderToString(
     createSSRApp({
       template,
+      components: { ChevronDown: state.ChevronDown },
       setup: () => ({ ...state, orderedNavigation: state.orderedNavigation }),
     }),
   );
-  assert.equal((html.match(/<button\b/g) || []).length, 9);
-  assert.equal((html.match(/draggable="true"/g) || []).length, 9);
+  const [primary, overflow] = html.split('id="nav-overflow"');
+  assert.equal((primary.match(/data-view=/g) || []).length, 4);
+  assert.match(primary, /aria-expanded="false"[^>]*>更多/);
+  assert.equal((overflow.match(/data-view=/g) || []).length, 7);
+  assert.equal((html.match(/draggable="true"/g) || []).length, 11);
   assert.match(html, /aria-current="page"/);
   assert.ok(
     html.indexOf('data-view="strategy"') < html.indexOf('data-view="chart"'),

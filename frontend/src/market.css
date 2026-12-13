@@ -22,7 +22,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .brand strong span { color: var(--accent); }
 .brand-divider { width: 1px; height: 17px; margin: 0 3px; background: var(--border); }
 .brand-caption { font: 9px 'IBM Plex Mono', monospace; color: var(--muted); }
-.main-nav { display: flex; gap: 24px; align-self: stretch; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.main-nav { position: relative; display: flex; flex: 1; gap: 24px; align-self: stretch; min-width: 0; }
+.nav-primary { display: contents; }
+.nav-more { margin-left: auto; }
+.nav-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+.nav-overflow { visibility: hidden; position: absolute; z-index: 100; top: 100%; right: 0; display: grid; justify-items: start; gap: 2px; min-width: 140px; max-height: calc(100dvh - 64px); overflow-y: auto; padding: 6px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 24px #0002; }
+.nav-overflow.open { visibility: visible; }
+.main-nav .nav-overflow button { min-height: 36px; }
+.main-nav .nav-overflow button:hover, .main-nav .nav-more:hover { color: var(--accent); }
+.header-right { flex-shrink: 0; }
+@media (max-width: 360px) { .app-header .brand-mark { display: none; } }
 .main-nav button { display: flex; gap: 7px; align-items: center; padding: 0 2px; color: var(--muted); border-bottom: 2px solid transparent; flex-shrink: 0; white-space: nowrap; }
 .main-nav button.active { color: var(--text); border-bottom-color: var(--accent); }
 .main-nav button[draggable="true"] { position: relative; cursor: grab; user-select: none; }
