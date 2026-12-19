@@ -1,11 +1,11 @@
 import logging
-from datetime import datetime
+from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.config import settings
 from app.models import DataResponse
-from app.tasks import get_correlation_history, get_quotes_batch, get_stock_snapshot
+from app.tasks import FUND_SYMBOL, get_correlation_history, get_fund_performance, get_quotes_batch, get_stock_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,16 @@ async def get_stock_quotes(
 @router.get("/correlations")
 async def get_correlations():
     return await get_correlation_history()
+
+
+@router.get(f"/{FUND_SYMBOL}/performance")
+async def fund_performance(period: str = "1y", start: date | None = None, end: date | None = None):
+    try:
+        return await get_fund_performance(period, start, end)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/{symbol}", response_model=DataResponse)

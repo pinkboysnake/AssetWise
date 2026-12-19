@@ -78,6 +78,10 @@ export async function fetchStocksList() {
   }
 }
 
+export function fetchFundPerformance(symbol, range) {
+  return request(`/api/stocks/${symbol}/performance?${new URLSearchParams(range)}`);
+}
+
 // 获取单只股票数据
 export async function fetchStockData(
   symbol,

@@ -3,7 +3,7 @@ import json
 import logging
 import math
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from time import monotonic
@@ -293,6 +293,54 @@ async def _fetch_yahoo(symbol: str, period: str, interval: str = "1d", *, base_u
     if not rows:
         raise ValueError("No market data returned")
     return rows, metadata
+
+
+async def get_fund_performance(period: str, start: date | None, end: date | None):
+    form = {"fundCode": FUND_SYMBOL}
+    if start is not None or end is not None:
+        if not start or not end or start >= end:
+            raise ValueError("请选择完整日期，且开始日期须早于结束日期")
+        form.update(startDate=start.strftime("%Y%m%d"), endDate=end.strftime("%Y%m%d"))
+    else:
+        # 南方基金的 months 参数是区间编号，不是月数。
+        periods = {"1mo": "2", "3mo": "3", "6mo": "4", "1y": "5", "max": "7"}
+        if period not in periods:
+            raise ValueError("不支持的基金收益区间")
+        form["months"] = periods[period]
+
+    def series(points):
+        values = {}
+        for point in points:
+            if point["upratio"] in ("", None):
+                continue
+            day = datetime.strptime(point["fdate"], "%Y%m%d").date().isoformat()
+            value = float(point["upratio"])
+            if not math.isfinite(value):
+                raise ValueError("收益率无效")
+            values[day] = value
+        if not values:
+            raise ValueError("缺少收益数据")
+        return [{"time": day, "value": values[day]} for day in sorted(values)]
+
+    try:
+        response = await _client.post(
+            "https://www.nffund.com/nfwebApi/fund/earningsMovements", data=form
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload["code"] != "ETS-5BP00000" or payload["data"]["jzzscode"] != "000300.SH":
+            raise ValueError("南方基金未返回预期的对比数据")
+        data = payload["data"]
+        return {
+            "fund": series(data["thisfundlist"]),
+            "benchmark": series(data["brList"]),
+            "csi300": series(data["jzlist"]),
+            "drawdown": data.get("maxDrawdown"),
+            "days": data.get("maxDrawdownDay"),
+        }
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("南方基金收益走势请求失败: %s", exc)
+        raise RuntimeError("未能获取南方基金收益走势，请检查日期范围或稍后重试") from exc
 
 
 async def _fetch_fund_nav(period: str):

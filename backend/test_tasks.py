@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from unittest.mock import AsyncMock, patch
 
@@ -101,6 +101,31 @@ async def yahoo_response(payload, status=200):
 
 
 class FundNavTests(unittest.IsolatedAsyncioTestCase):
+    async def test_official_performance_keeps_percentages_and_missing_benchmark_dates(self):
+        data = {
+            "jzzscode": "000300.SH",
+            "thisfundlist": [{"fdate": "20261218", "upratio": "11.20"}],
+            "brList": [{"fdate": "20251218", "upratio": ""}, {"fdate": "20261218", "upratio": "7.80"}],
+            "jzlist": [{"fdate": "20261218", "upratio": "-12.35"}],
+            "maxDrawdown": "9.88", "maxDrawdownDay": "70",
+        }
+        async with yahoo_response({"code": "ETS-5BP00000", "data": data}) as requests:
+            result = await tasks.get_fund_performance("1y", None, None)
+            await tasks.get_fund_performance("1y", date(2026, 12, 1), date(2026, 12, 18))
+        self.assertEqual(requests[0].content, b"fundCode=008163&months=5")
+        self.assertEqual(requests[1].content, b"fundCode=008163&startDate=20261201&endDate=20261218")
+        self.assertEqual(result["fund"][-1]["value"], 11.2)
+        self.assertEqual(result["benchmark"], [{"time": "2026-12-18", "value": 7.8}])
+        self.assertEqual(result["csi300"][-1]["value"], -12.35)
+
+    async def test_performance_rejects_partial_ranges_and_provider_errors(self):
+        async with yahoo_response({"code": "error"}) as requests:
+            with self.assertRaises(ValueError):
+                await tasks.get_fund_performance("1y", date(2026, 12, 1), None)
+            with self.assertRaises(RuntimeError):
+                await tasks.get_fund_performance("max", None, None)
+        self.assertEqual(len(requests), 1)
+
     async def test_fund_history_and_quotes_use_shanghai_nav_dates(self):
         text = ('var Data_netWorthTrend = [{"x":1579536000000,"y":1.0},'
                 '{"x":1579708800000,"y":1.0002}];')

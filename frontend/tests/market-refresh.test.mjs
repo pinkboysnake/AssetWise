@@ -451,7 +451,7 @@ test("trade marker renderer bolds only b/s and tracks chart coordinates without 
 
 test("strategy markers stay on the strategy page and follow range or interval changes", async () => {
   const template = descriptor.template.content;
-  assert.doesNotMatch(descriptor.scriptSetup.content, /view\.value = "chart"/);
+  assert.doesNotMatch(template.match(/<StrategyView[^>]*>/)?.[0] ?? "", /view = 'chart'/);
   assert.doesNotMatch(template, /buy-markers|sell-markers|zone-bands/);
   assert.match(template, /:active-name="strategyName"/);
   assert.match(template, /@select="strategyName = \$event"/);
@@ -461,11 +461,11 @@ test("strategy markers stay on the strategy page and follow range or interval ch
   );
   assert.match(
     template,
-    /v-if="view === 'chart' \|\| view === 'strategy'"\s+class="intervals"/,
+    /v-if="!fundChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+class="intervals"/,
   );
   assert.match(
     template,
-    /v-if="view === 'chart' \|\| view === 'strategy'"\s+ref="indicatorMenu"/,
+    /v-if="!fundChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+ref="indicatorMenu"/,
   );
   assert.match(
     template,
@@ -1494,7 +1494,7 @@ test("chart and strategy share the monthly range controls", () => {
   );
   assert.match(
     descriptor.template.content,
-    /v-if="view === 'chart' \|\| view === 'strategy'"\s+class="range-options"/,
+    /v-if="!fundChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+class="range-options"/,
   );
 });
 

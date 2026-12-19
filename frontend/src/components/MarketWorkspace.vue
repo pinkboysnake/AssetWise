@@ -43,6 +43,7 @@ import {
   ZoomOut,
 } from "lucide-vue-next";
 import CandleChart from "./CandleChart.vue";
+import FundPerformance from "./FundPerformance.vue";
 import ClockLabel from "./ClockLabel.vue";
 import FearGreedGauge from "./FearGreedGauge.vue";
 import BillAnalysis from "./BillAnalysis.vue";
@@ -629,6 +630,8 @@ const periods = [
 ];
 const title = computed(() => names[symbol.value] || symbol.value);
 const isFund = computed(() => symbol.value === FUND_SYMBOL);
+const fundChart = computed(() => isFund.value && view.value === "chart");
+const fundSummary = ref(null);
 const price = (value, code = symbol.value) =>
   code === FUND_SYMBOL ? number(value, 4) : marketPrice(value);
 const priceChange = computed(() => {
@@ -1100,12 +1103,12 @@ function toggleMeasure() {
   measureMode.value = !measureMode.value;
   if (!measureMode.value) {
     measureResult.value = null;
-    chartRef.value?.clearMeasure();
+    chartRef.value?.clearMeasure?.();
   }
 }
 function clearMeasureResult() {
   measureResult.value = null;
-  chartRef.value?.clearMeasure();
+  chartRef.value?.clearMeasure?.();
 }
 function toggleFavorite(value) {
   favorites.value = favorites.value.includes(value)
@@ -1355,11 +1358,11 @@ onUnmounted(() => {
         ><ChevronDown :size="13" />
       </button>
       <span
-        v-if="view === 'chart' || view === 'strategy'"
+        v-if="!fundChart && (view === 'chart' || view === 'strategy')"
         class="toolbar-separator"
       ></span>
       <div
-        v-if="view === 'chart' || view === 'strategy'"
+        v-if="!fundChart && (view === 'chart' || view === 'strategy')"
         class="intervals"
         role="group"
         aria-label="K线周期"
@@ -1387,11 +1390,11 @@ onUnmounted(() => {
         :title="`在新标签页查看 ${symbol} 的 TradingView 图表`"
       >TradingView ↗</a>
       <span
-        v-if="view === 'chart' || view === 'strategy'"
+        v-if="!fundChart && (view === 'chart' || view === 'strategy')"
         class="toolbar-separator"
       ></span>
       <div
-        v-if="view === 'chart' || view === 'strategy'"
+        v-if="!fundChart && (view === 'chart' || view === 'strategy')"
         ref="indicatorMenu"
         class="indicator-menu"
         @keydown.esc="indicatorOpen = false"
@@ -1554,7 +1557,7 @@ onUnmounted(() => {
         title="刷新行情"
         aria-label="刷新行情"
         :disabled="loading"
-        @click="load(false, true); loadFearGreed(true)"
+        @click="load(false, true); loadFearGreed(true); chartRef?.refresh?.()"
       >
         <RefreshCw :size="17" :class="{ spinning: loading }" />
       </button>
@@ -1562,7 +1565,7 @@ onUnmounted(() => {
         class="icon-button"
         title="下载图表截图"
         aria-label="下载图表截图"
-        :disabled="view !== 'chart' || loading || !bars.length"
+        :disabled="fundChart ? !fundSummary : view !== 'chart' || loading || !bars.length"
         @click="screenshot"
       >
         <Camera :size="17" />
@@ -1658,6 +1661,7 @@ onUnmounted(() => {
         <span class="rail-divider"></span>
         <button
           class="icon-button"
+          v-if="!fundChart"
           title="导出当前K线 CSV"
           aria-label="导出当前K线 CSV"
           :disabled="!bars.length"
@@ -1683,7 +1687,7 @@ onUnmounted(() => {
                 }}<span class="exchange">{{ exchangeOf(symbol) }}</span>
               </h1>
               <p>
-                {{ ticker(symbol) }}<span>·</span>{{ intervalName
+                {{ ticker(symbol) }}<span>·</span>{{ fundChart ? "日线" : intervalName
                 }}<span>·</span
                 >{{
                   isFund ? "单位净值 / CNY（未复权）" : isTreasury(symbol)
@@ -1722,15 +1726,24 @@ onUnmounted(() => {
           </div>
         </section>
 
+        <FundPerformance
+          v-if="fundChart"
+          ref="chartRef"
+          :class="{ compressible: summaryHeight }"
+          :theme="theme"
+          :show-crosshair="showCrosshair"
+          :nav-date="latest?.date"
+          @summary="fundSummary = $event"
+        />
         <div
+          v-else-if="view === 'chart'"
           class="chart-surface"
           :class="{ compressible: summaryHeight }"
-          v-if="view === 'chart'"
         >
           <div class="ohlc-strip">
             <span class="bar-date">{{ activeBar?.date || "—" }}</span
             ><span
-              v-for="item in isFund ? [{ key: 'close', name: '净值' }] : [
+              v-for="item in [
                 { key: 'open', name: '开' },
                 { key: 'high', name: '高' },
                 { key: 'low', name: '低' },
@@ -1750,18 +1763,16 @@ onUnmounted(() => {
                 :key="item.period"
                 class="average-label"
                 :style="{ color: item.color }"
-                >MA{{ item.period }} <b>{{ number(item.value, isFund ? 4 : 2) }}</b></span
+                >MA{{ item.period }} <b>{{ number(item.value, 2) }}</b></span
               ></template
             >
           </div>
           <div class="plot-area">
             <CandleChart
-              :key="isFund ? 'nav' : 'candles'"
-              :nav-line="isFund"
               ref="chartRef"
               :bars="bars"
               :interval="interval"
-              :show-volume="showVolume && !isFund"
+              :show-volume="showVolume"
               :show-average="showAverage"
               :average-periods="indicatorParams.ma"
               :show-crosshair="showCrosshair"
@@ -1806,7 +1817,7 @@ onUnmounted(() => {
               }}<span>{{ exchangeOf(symbol) }} · {{ intervalName }}</span>
             </div>
             <div
-              v-if="!isFund && showVolume && bars.length"
+              v-if="showVolume && bars.length"
               class="volume-legend"
               :style="legendOffset(18, showRsi, showKdj, showDmi)"
             >
@@ -1934,7 +1945,7 @@ onUnmounted(() => {
 
         <div class="range-toolbar">
           <div
-            v-if="view === 'chart' || view === 'strategy'"
+            v-if="!fundChart && (view === 'chart' || view === 'strategy')"
             class="range-options"
             role="group"
             aria-label="历史数据范围"
@@ -2039,8 +2050,13 @@ onUnmounted(() => {
             id="market-summary-content"
             class="market-summary-content"
           >
+            <section v-if="fundChart" class="market-summary" aria-label="基金区间表现">
+              <div><span>本基金最大回撤</span><strong>{{ fundSummary?.drawdown ? `${fundSummary.drawdown}%` : "—" }}</strong></div>
+              <div><span>回撤时间</span><strong>{{ fundSummary?.days ? `${fundSummary.days}天` : "—" }}</strong></div>
+              <div><span>净值日期</span><strong>{{ latest?.date || "—" }}</strong></div>
+            </section>
             <section
-              v-if="view === 'chart'"
+              v-else-if="view === 'chart'"
               class="market-summary market-performance"
               aria-label="当前标的区间收益与风险指标"
               :aria-busy="loading"
@@ -2054,7 +2070,7 @@ onUnmounted(() => {
                 <strong :class="stat.className">{{ stat.display }}</strong>
               </div>
             </section>
-            <section class="market-summary">
+            <section v-if="!fundChart" class="market-summary">
               <div>
                 <span>最新交易日</span
                 ><strong>{{ latest?.date || "—" }}</strong>
