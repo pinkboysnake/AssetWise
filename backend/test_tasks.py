@@ -100,6 +100,39 @@ async def yahoo_response(payload, status=200):
             await tasks.close_http()
 
 
+class DividendIndexTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chart_and_watchlist_use_csi_daily_bars(self):
+        def respond(request):
+            params = request.url.params
+            bar = {"indexCode": params["indexCode"], "open": 10, "high": 12, "low": 9,
+                   "close": 11, "tradingVol": 4572523330}
+            return httpx.Response(200, json={"code": "200", "data": [
+                {**bar, "tradeDate": params["startDate"]},
+                {**bar, "tradeDate": params["endDate"]},
+            ]})
+
+        symbols = ["000922.CSI", "H30269.CSI", "000015.SH"]
+        async with yahoo_response(respond) as requests:
+            snapshot = await tasks.get_stock_snapshot("H30269.CSI", "max")
+            quotes = await tasks.get_quotes_batch(symbols)
+        self.assertEqual(snapshot["count"], 1)
+        self.assertEqual(snapshot["source"], "中证指数")
+        self.assertEqual(set(quotes), set(symbols))
+        self.assertEqual(quotes["000922.CSI"][-1]["volume"], 4572523330)
+        self.assertCountEqual([r.url.params["indexCode"] for r in requests],
+                              ["H30269", "000922", "H30269", "000015"])
+
+    async def test_incomplete_index_bar_is_reported_not_fabricated(self):
+        bar = {"indexCode": "H30269", "open": 10, "high": 12, "low": 9, "close": 11, "tradingVol": 20}
+        async with yahoo_response({"code": "200", "data": [
+            {**bar, "tradeDate": "20160614", "open": None, "high": None, "low": None},
+            {**bar, "tradeDate": "20180619"},
+        ]}):
+            snapshot = await tasks.get_stock_snapshot("H30269.CSI", "max")
+        self.assertEqual(snapshot["count"], 1)
+        self.assertIn("2016-06-14", snapshot["warning"])
+
+
 class FundNavTests(unittest.IsolatedAsyncioTestCase):
     async def test_official_performance_keeps_percentages_and_missing_benchmark_dates(self):
         data = {

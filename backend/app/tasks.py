@@ -23,6 +23,10 @@ SOURCE = "Yahoo Finance"
 FUND_SYMBOL = "008163"
 FUND_URL = f"https://fund.eastmoney.com/pingzhongdata/{FUND_SYMBOL}.js"
 FUND_SOURCE = "天天基金"
+CSI_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+CSI_SYMBOLS = {"000922.CSI", "H30269.CSI", "000015.SH"}
+CSI_SOURCE = "中证指数"
+DAILY_SOURCES = {FUND_SYMBOL: FUND_SOURCE, **dict.fromkeys(CSI_SYMBOLS, CSI_SOURCE)}
 KLINE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 BACKUP_KLINE_URL = "https://query2.finance.yahoo.com/v8/finance/chart"
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
@@ -139,7 +143,7 @@ def _expected_data_date(symbol, now=None):
 
 def _is_live(symbol: str) -> bool:
     """美股盘中、加密货币、外汇与期货行情在持续变化"""
-    if symbol == FUND_SYMBOL:
+    if symbol in DAILY_SOURCES:
         return False
     return _market_open() or "-USD" in symbol or symbol.endswith(("=X", "=F"))
 
@@ -343,6 +347,45 @@ async def get_fund_performance(period: str, start: date | None, end: date | None
         raise RuntimeError("未能获取南方基金收益走势，请检查日期范围或稍后重试") from exc
 
 
+async def _fetch_csi(symbol: str, period: str):
+    code = symbol.split(".")[0]
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    # 非交易日起点可能被填入首个交易日的行情，多取一天并裁掉起点。
+    start = date.fromisoformat(_period_start(period, today)) - timedelta(days=1)
+    response = await _client.get(CSI_URL, params={
+        "indexCode": code, "startDate": start.strftime("%Y%m%d"), "endDate": today.strftime("%Y%m%d"),
+    })
+    response.raise_for_status()
+    payload = response.json()
+    if payload["code"] != "200" or not payload["data"]:
+        raise ValueError("中证指数未返回行情")
+    rows = {}
+    incomplete = []
+    for point in payload["data"]:
+        if point["indexCode"] != code:
+            raise ValueError("中证指数返回了其他指数")
+        day = datetime.strptime(point["tradeDate"], "%Y%m%d").date()
+        if not start < day <= today:
+            continue
+        if point["open"] is None:
+            if point["tradingVol"]:
+                incomplete.append(day)
+            continue
+        opening, high, low, close, volume = (
+            float(point[field]) for field in ("open", "high", "low", "close", "tradingVol")
+        )
+        if not (0 < low <= opening <= high < math.inf and low <= close <= high and 0 <= volume < math.inf):
+            raise ValueError(f"{day} 指数行情无效")
+        rows[day] = {"date": day.isoformat(), "open": opening, "high": high, "low": low,
+                     "close": close, "volume": int(volume)}
+    if not rows:
+        raise ValueError("所选范围内没有指数日线")
+    metadata = {"source": CSI_SOURCE}
+    if incomplete:
+        metadata["history_warning"] = f"{min(incomplete)} 至 {max(incomplete)} 部分日期缺少完整日线，已跳过"
+    return _clip([rows[day] for day in sorted(rows)], period, symbol), metadata
+
+
 async def _fetch_fund_nav(period: str):
     response = await _client.get(FUND_URL)
     response.raise_for_status()
@@ -374,7 +417,7 @@ def _clip(rows: list[dict], period: str, symbol: str = "") -> list[dict]:
     """按标的所在时区裁剪日线"""
     if period in ("1d", "5d"):
         return rows[-(1 if period == "1d" else 5):]
-    zone = ZoneInfo("Asia/Shanghai" if symbol == FUND_SYMBOL else "America/New_York")
+    zone = ZoneInfo("Asia/Shanghai" if symbol in DAILY_SOURCES else "America/New_York")
     start = _period_start(period, datetime.now(zone).date())
     return [row for row in rows if row["date"] >= start]
 
@@ -413,6 +456,8 @@ async def _history(symbol: str, period: str, interval: str = "1d", *, force_refr
         raise ValueError("Invalid symbol")
     if symbol == FUND_SYMBOL and interval != "1d":
         raise ValueError("场外基金仅提供每日单位净值")
+    if symbol in CSI_SYMBOLS and interval != "1d":
+        raise ValueError("中证指数仅提供日线")
 
     is_live = _is_live(symbol)
     ttl_short = LIVE_TTL if is_live else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
@@ -447,13 +492,18 @@ async def _load_history(symbol, period, interval, ttl, is_live):
     if failure and monotonic() < failure["retry_at"]:
         return await _history_fallback(symbol, period, interval, failure)
 
-    source = FUND_SOURCE if symbol == FUND_SYMBOL else SOURCE
+    source = DAILY_SOURCES.get(symbol, SOURCE)
     error = RuntimeError(f"{source} 暂时无法提供该标的行情，请稍后重试")
     candidate = (failure or {}).get("candidate")
-    for base_url in ((FUND_URL,) if symbol == FUND_SYMBOL else (KLINE_URL, BACKUP_KLINE_URL)):
+    urls = (KLINE_URL, BACKUP_KLINE_URL)
+    if symbol in DAILY_SOURCES:
+        urls = (FUND_URL if symbol == FUND_SYMBOL else CSI_URL,)
+    for base_url in urls:
         try:
             if base_url == FUND_URL:
                 request = _fetch_fund_nav(period)
+            elif base_url == CSI_URL:
+                request = _fetch_csi(symbol, period)
             elif base_url == KLINE_URL:
                 request = _fetch_yahoo(symbol, period, interval)
             else:
@@ -502,7 +552,7 @@ async def _load_history(symbol, period, interval, ttl, is_live):
     attempts = (failure or {}).get("attempts", 0) + 1
     delay = min(60, 5 * 2 ** min(attempts - 1, 4))
     failure = {
-        "retry_at": max(monotonic() + delay, 0 if symbol == FUND_SYMBOL else _provider_retry_at),
+        "retry_at": max(monotonic() + delay, 0 if symbol in DAILY_SOURCES else _provider_retry_at),
         "attempts": attempts,
         "error": _format_error(error),
         "candidate": candidate,
@@ -543,7 +593,7 @@ async def _history_fallback(symbol, period, interval, failure):
         }
     if "429" in failure["error"]:
         raise RuntimeError(failure["error"])
-    source = FUND_SOURCE if symbol == FUND_SYMBOL else SOURCE
+    source = DAILY_SOURCES.get(symbol, SOURCE)
     raise RuntimeError(f"{source} 暂时无法提供该标的行情，请稍后重试")
 
 
@@ -562,7 +612,7 @@ def _data_status(rows, metadata, symbol):
         warning = f"行情更新失败，保留上次成功行情（截至 {data_date}）"
     else:
         source = metadata.get("source", SOURCE)
-    warning = warning or metadata.get("persistence_warning")
+    warning = warning or metadata.get("persistence_warning") or metadata.get("history_warning")
     return {
         "source": source,
         "data_date": data_date,
@@ -691,7 +741,7 @@ async def get_quotes_batch(symbols: list[str], period: str = "5d"):
     if period in SHORT_PERIODS:
         missing = []
         for symbol in filter(_valid_symbol, symbols):
-            if symbol == FUND_SYMBOL:
+            if symbol in DAILY_SOURCES:
                 continue
             ttl = LIVE_TTL if _is_live(symbol) else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
             cached = _read_market_cache(await cache.get(quote_key(symbol, period)), ttl, _is_live(symbol))

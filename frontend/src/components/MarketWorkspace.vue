@@ -65,7 +65,7 @@ import {
 } from "../api/stockService";
 import { getStoredUser, logout } from "../api/authService";
 import { compact, number, percentText, price as marketPrice, signed, ticker } from "../format";
-import { FUND_SYMBOL, SYMBOL_NAMES as names, isValidSymbol, matchesSymbol, tradingViewChartUrl } from "../symbols";
+import { DIVIDEND_INDICES, FEATURED_STOCKS, FUND_SYMBOL, SYMBOL_NAMES as names, isValidSymbol, matchesSymbol, tradingViewChartUrl } from "../symbols";
 import { DEFAULT_THEME, THEME_OPTIONS } from "../theme";
 import { marketMetrics } from "../strategies";
 import {
@@ -369,6 +369,16 @@ if (!readStorage("assetwise.favorites.008163")) {
   writeStorage("assetwise.favorites.008163", "1");
   if (!favorites.value.includes(FUND_SYMBOL)) favorites.value.push(FUND_SYMBOL);
 }
+if (!readStorage("assetwise.favorites.dividend-indices")) {
+  writeStorage("assetwise.favorites.dividend-indices", "1");
+  for (const code of DIVIDEND_INDICES)
+    if (!favorites.value.includes(code)) favorites.value.push(code);
+}
+if (!readStorage("assetwise.favorites.featured-stocks")) {
+  writeStorage("assetwise.favorites.featured-stocks", "1");
+  for (const code of FEATURED_STOCKS)
+    if (!favorites.value.includes(code)) favorites.value.push(code);
+}
 const symbols = ref(["^NDX"]);
 const loadedCustomSymbols = readJsonStorage("assetwise.symbols.custom", []);
 const customSymbols = ref(
@@ -380,7 +390,7 @@ watch(
   { deep: true },
 );
 const allSymbols = computed(() => [
-  ...new Set([...symbols.value, FUND_SYMBOL, ...customSymbols.value]),
+  ...new Set([...symbols.value, FUND_SYMBOL, ...DIVIDEND_INDICES, ...FEATURED_STOCKS, ...customSymbols.value]),
 ]);
 const rows = ref([]);
 const strategyRows = ref([]);
@@ -640,10 +650,14 @@ const priceChange = computed(() => {
     ? `${value > 0 ? "+" : ""}${number(value, 4)}`
     : signed(value);
 });
-const isIndex = (value) => value.startsWith("^");
+const isIndex = (value) => value.startsWith("^") || DIVIDEND_INDICES.includes(value);
 const isTreasury = (value) => ["^IRX", "^FVX", "^TNX", "^TYX"].includes(value);
+const stockCurrency = computed(() => symbol.value === "000660.KS" ? "KRW" : "USD");
 const exchangeOf = (value) =>
+  value === "CRCL" ? "NYSE" :
+  value === "000660.KS" ? "KRX" :
   value === FUND_SYMBOL ? "场外基金" :
+  DIVIDEND_INDICES.includes(value) ? (value.endsWith(".SH") ? "上证" : "中证") :
   value.endsWith("-USD")
     ? "CRYPTO"
     : isTreasury(value)
@@ -1382,7 +1396,7 @@ onUnmounted(() => {
         </button>
       </div>
       <a
-        v-if="!isFund && (view === 'chart' || view === 'strategy')"
+        v-if="!isFund && !DIVIDEND_INDICES.includes(symbol) && (view === 'chart' || view === 'strategy')"
         class="tool-button"
         :href="tradingViewChartUrl(symbol, interval)"
         target="_blank"
@@ -1696,7 +1710,7 @@ onUnmounted(() => {
                     ? "指数 / 点"
                     : symbol.endsWith("-USD")
                       ? "加密货币 / USD"
-                      : "股票 / USD"
+                      : `股票 / ${stockCurrency}`
                 }}
               </p>
             </div>
@@ -2324,7 +2338,7 @@ onUnmounted(() => {
           <h2>{{ title }}</h2>
           <div class="details-price" :class="rising ? 'positive' : 'negative'">
             {{ price(latest?.close)
-            }}<small>{{ isFund ? "CNY" : isTreasury(symbol) ? "%" : isIndex(symbol) ? "点" : "USD" }}</small>
+            }}<small>{{ isFund ? "CNY" : isTreasury(symbol) ? "%" : isIndex(symbol) ? "点" : stockCurrency }}</small>
           </div>
           <div class="details-change" :class="rising ? 'positive' : 'negative'">
             {{ priceChange

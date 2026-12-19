@@ -1,7 +1,28 @@
 export const FUND_SYMBOL = "008163";
+const dividendIndices = {
+  "000922.CSI": "中证红利",
+  "H30269.CSI": "红利低波",
+  "000015.SH": "上证红利",
+};
+export const DIVIDEND_INDICES = Object.keys(dividendIndices);
+const featuredStocks = {
+  SPCX: "SpaceX",
+  TSLA: "特斯拉",
+  NVDA: "英伟达",
+  ANT: "Anthropic",
+  GOOG: "谷歌",
+  META: "Meta Platforms",
+  CRCL: "Circle",
+  HOOD: "Robinhood",
+  "000660.KS": "SK 海力士",
+  MU: "美光",
+  PLTR: "Palantir",
+};
+export const FEATURED_STOCKS = Object.keys(featuredStocks);
 
 export const SYMBOL_NAMES = {
   [FUND_SYMBOL]: "南方标普红利低波50ETF联接A",
+  ...dividendIndices,
   "^NDX": "纳斯达克100指数",
   "^GSPC": "标普500指数",
   "^IRX": "美国3个月短期国债收益率（13周）",
@@ -13,11 +34,8 @@ export const SYMBOL_NAMES = {
   "^KS11": "韩国KOSPI指数",
   AAPL: "苹果",
   MSFT: "微软",
-  NVDA: "英伟达",
+  ...featuredStocks,
   AMZN: "亚马逊",
-  TSLA: "特斯拉",
-  GOOG: "谷歌",
-  META: "Meta Platforms",
   AVGO: "博通",
   ASML: "阿斯麦",
   COST: "开市客",
@@ -40,8 +58,17 @@ export const SYMBOL_NAMES = {
   "RWUSD-USD": "RWUSD",
 };
 
+const searchAliases = {
+  "^IRX": "美债13周收益率 3个月美债 美国短期国债 T-Bill",
+  TSLA: "Tesla",
+  NVDA: "NVIDIA",
+  GOOG: "Google Alphabet",
+  "000660.KS": "SK hynix SK海力士",
+  MU: "Micron",
+};
+
 export function matchesSymbol(symbol, query) {
-  const aliases = symbol === "^IRX" ? "美债13周收益率 3个月美债 美国短期国债 T-Bill" : "";
+  const aliases = searchAliases[symbol] || "";
   const keyword = query.trim().toLowerCase().replace(/[三仨]个月/g, "3个月");
   return `${symbol} ${SYMBOL_NAMES[symbol] || ""} ${aliases}`.toLowerCase().includes(keyword);
 }
@@ -51,6 +78,7 @@ export const isValidSymbol = (value) =>
   value.length <= 16 && /^\^?[A-Z0-9][A-Z0-9.-]{0,14}(=[XF])?$/.test(value);
 
 const tradingViewSymbols = {
+  "000660.KS": "KRX:000660", CRCL: "NYSE:CRCL", ANT: "NASDAQ:ANT", SPCX: "NASDAQ:SPCX",
   "^NDX": "NASDAQ:NDX", "^IXIC": "NASDAQ:IXIC", "^GSPC": "SP:SPX",
   "^IRX": "TVC:US03MY", "^FVX": "TVC:US05Y", "^TNX": "TVC:US10Y",
   "^TYX": "TVC:US30Y", "^FTSE": "FTSE:UKX", "^N225": "INDEX:NKY",
