@@ -343,6 +343,50 @@ test("every strategy marker matches its symbol's daily close and selected backte
   assert.deepEqual(mismatches, []);
 });
 
+test("KDJ filtered exits ignore a low death cross and wait for a new cross above 80", () => {
+  const series = makeSeries(80, (i) => {
+    if (i === 30) return 30;
+    if (i < 40) return 11;
+    return i < 70 ? 109 : 90;
+  }).map((row) => ({ ...row, high: 110, low: 10 }));
+  const cards = buildStrategies({
+    series, windowStart: series[30].date, symbol: "AAPL", label: "Apple", reference: {},
+  });
+  const basic = cards.find((card) => card.name === "KDJ金叉死叉");
+  const filtered = cards.find((card) => card.name === "KDJ金叉死叉·超买超卖过滤");
+  assert.deepEqual(basic.buys.map((p) => p.date), [series[30].date, series[40].date]);
+  assert.deepEqual(basic.sells.map((p) => p.date), [series[32].date, series[70].date]);
+  assert.deepEqual(filtered.sells.map((p) => p.date), [series[70].date]);
+  const rows = filtered.history();
+  assert.equal(rows[0].signal, "金叉");
+  assert.equal(rows[0].equity, 9990);
+  assert.equal(rows[2].signal, "持有");
+  assert.equal(rows[40].action, "全部卖出");
+  const later = buildStrategies({
+    series, windowStart: series[39].date, symbol: "AAPL", label: "Apple", reference: {},
+  }).find((card) => card.name === filtered.name);
+  assert.equal(later.buys.length, 0, "K above 20 at the cross must block entry even when D is below 20");
+});
+
+test("DMI needs a new cross; ADX filter applies to entry only", () => {
+  const series = makeSeries(145, (i) => {
+    if (i < 40) return 100 + i % 2;
+    return i < 75 ? 100 - (i - 40) : 120 + i % 2;
+  });
+  const cards = buildStrategies({
+    series, windowStart: series[20].date, symbol: "AAPL", label: "Apple", reference: {},
+  });
+  const basic = cards.find((card) => card.name === "DMI金叉死叉");
+  const filtered = cards.find((card) => card.name === "DMI金叉死叉·ADX过滤");
+  const { value } = adx(series);
+  assert.equal(value[21], null);
+  assert.equal(basic.buys[0].date, series[21].date);
+  assert.ok(value[75] > 25 && value[140] < 25);
+  assert.deepEqual(filtered.buys.map((p) => p.date), [series[75].date]);
+  assert.deepEqual(filtered.sells.map((p) => p.date), [series[140].date]);
+  assert.equal(filtered.history()[75 - 20].equity, 9990);
+});
+
 test("MACD history uses executed crosses, marked holdings and net proceeds", () => {
   const series = makeSeries(65, (i) => i < 60 ? 100 : [110, 120, 50, 50, 50][i - 60]);
   const cards = buildStrategies({
@@ -396,6 +440,7 @@ test("all chartable strategies have specific rules and a relevant, complete glos
   }).filter((item) => item.latest.type !== "info");
   for (const item of strategies) {
     const guide = describeStrategy(item);
+    assert.ok(guide.position?.mode && guide.position.buy && guide.position.sell, item.name);
     assert.doesNotMatch(guide.rules.join(" "), /尚未提供/, item.name);
     assert.ok(guide.rules.length >= 2, item.name);
     assert.ok(guide.risk && guide.execution.length, item.name);
@@ -404,6 +449,11 @@ test("all chartable strategies have specific rules and a relevant, complete glos
   }
   const guide = (name) => describeStrategy(strategies.find((item) => item.name === name));
   const gradient = guide("我的策略·价格涨跌梯度定投(差值90)");
+  assert.match(gradient.position.buy, /190 元.*10 元/);
+  assert.match(guide("我的策略·均线分档定投(差值20)").position.buy, /100、120、140 或 160 元/);
+  assert.match(guide("价值平均定投·每月2000元").position.sell, /卖出超出目标/);
+  assert.match(guide("MACD金叉死叉").position.buy, /100%.*9,990 元/);
+  assert.match(guide("配对交易·统计套利").position.buy, /200%/);
   assert.match(gradient.rules.join(" "), /下跌投 190 元，上涨投 10 元/);
   assert.match(gradient.rules.join(" "), /持平时沿用/);
   assert.match(guide("我的策略·周线120均线定投").rules.join(" "), /每周最多一笔/);
@@ -580,7 +630,7 @@ test("builds every strategy with finite metrics and unique names", () => {
     label: "苹果",
     reference: reference(count),
   });
-  assert.equal(list.length, 46);
+  assert.equal(list.length, 50);
   assert.equal(new Set(list.map((item) => item.name)).size, list.length);
   for (const item of list) {
     const inactiveDca = item.group === "定投类" && !item.buys.length;

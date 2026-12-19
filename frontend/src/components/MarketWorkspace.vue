@@ -2084,6 +2084,27 @@ onUnmounted(() => {
               <h2>交易策略 · {{ strategyDescription.name }}</h2>
               <p>{{ strategyDescription.description }}</p>
               <span>点击策略卡片的“在上方图表显示买卖点”可同步切换图表和说明。</span>
+              <template v-if="strategyDescription.position">
+                <h3>资金与仓位 · {{ strategyDescription.position.mode }}</h3>
+                <dl>
+                  <div>
+                    <dt>初始资金与现金</dt>
+                    <dd>{{ strategyDescription.funding }}</dd>
+                  </div>
+                  <div>
+                    <dt>每次买入 / 加仓</dt>
+                    <dd>{{ strategyDescription.position.buy }}</dd>
+                  </div>
+                  <div>
+                    <dt>每次卖出 / 减仓</dt>
+                    <dd>{{ strategyDescription.position.sell }}</dd>
+                  </div>
+                  <div>
+                    <dt>手续费与止盈止损</dt>
+                    <dd>{{ strategyDescription.costs }}</dd>
+                  </div>
+                </dl>
+              </template>
               <template v-if="strategyDescription.history?.length">
                 <h3>历史模拟明细</h3>
                 <p>

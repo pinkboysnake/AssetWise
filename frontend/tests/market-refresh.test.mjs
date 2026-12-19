@@ -639,6 +639,7 @@ test("current strategy description renders below the market summary only on the 
   }));
   const initial = await render();
   assert.match(initial, /交易策略 · 我的策略·20均线定投[\s\S]*Buy below MA20/);
+  assert.match(initial, /资金与仓位 · 分次定投[\s\S]*每天投 100 元[\s\S]*不卖出/);
   assert.match(initial, /详细规则[\s\S]*执行与回测口径[\s\S]*风险与限制[\s\S]*名词解释/);
   assert.match(initial, /简单移动平均线/);
   state.strategyDescription = describeStrategy({
@@ -646,6 +647,8 @@ test("current strategy description renders below the market summary only on the 
   });
   const updated = await render();
   assert.match(updated, /交易策略 · RSI超买超卖[\s\S]*RSI strategy/);
+  assert.match(updated, /资金与仓位 · 全仓择时[\s\S]*100%[\s\S]*不留底仓/);
+  assert.doesNotMatch(updated, /每天投 100 元/);
   assert.match(updated, /相对强弱指标/);
   assert.doesNotMatch(updated, /MA20/);
   assert.doesNotMatch(updated, /简单移动平均线/);

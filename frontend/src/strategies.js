@@ -588,17 +588,16 @@ function timingCard(ctx, { name, tag, group, result, cross = false }) {
   };
 }
 
-function crossCard(ctx, name, tag, fast, slow) {
+function crossCard(ctx, name, tag, fast, slow, { entry, exit } = {}) {
   const result = runSignals(ctx, (i, holding) => {
-    if (fast[i] === null || slow[i] === null) return false;
-    if (holding) return fast[i] >= slow[i];
-    return (
-      i > 0 &&
-      fast[i - 1] !== null &&
-      slow[i - 1] !== null &&
-      fast[i - 1] <= slow[i - 1] &&
-      fast[i] > slow[i]
-    );
+    if (!i || fast[i] === null || slow[i] === null ||
+        fast[i - 1] === null || slow[i - 1] === null) return holding;
+    if (holding) {
+      const crossedDown = fast[i - 1] >= slow[i - 1] && fast[i] < slow[i];
+      return !(crossedDown && (!exit || exit(i)));
+    }
+    const crossedUp = fast[i - 1] <= slow[i - 1] && fast[i] > slow[i];
+    return crossedUp && (!entry || entry(i));
   });
   return timingCard(ctx, { name, tag, group: "趋势类", result, cross: true });
 }
@@ -628,8 +627,7 @@ function turtleCard(ctx) {
   });
 }
 
-function adxCard(ctx) {
-  const { plus, minus, value } = adx(ctx.series);
+function adxCard(ctx, { plus, minus, value }) {
   const result = runSignals(ctx, (i, holding) => {
     if (value[i] === null) return false;
     return holding ? plus[i] >= minus[i] : value[i] > 25 && plus[i] > minus[i];
@@ -2542,6 +2540,8 @@ export function buildStrategies({
   const ema26 = ema(closes, 26);
   const dif = ema12.map((value, i) => value - ema26[i]);
   const dea = ema(dif, 9);
+  const { k, d } = kdj(series);
+  const dmi = adx(series);
   const warm = (values) => values.map((value, i) => (i < 33 ? null : value));
   return [
     nas100AggressiveCard(ctx), // 激进型
@@ -2605,7 +2605,33 @@ export function buildStrategies({
       warm(dif),
       warm(dea),
     ),
-    adxCard(ctx),
+    crossCard(
+      ctx,
+      "KDJ金叉死叉",
+      "K 上穿 D 买入、下穿卖出 (9,3,3) · 资金1万元",
+      k, d,
+    ),
+    crossCard(
+      ctx,
+      "KDJ金叉死叉·超买超卖过滤",
+      "K、D 均低于20时金叉买入，均高于80时死叉卖出 (9,3,3) · 资金1万元",
+      k, d,
+      { entry: (i) => k[i] < 20 && d[i] < 20, exit: (i) => k[i] > 80 && d[i] > 80 },
+    ),
+    crossCard(
+      ctx,
+      "DMI金叉死叉",
+      "+DI 上穿 −DI 买入、下穿卖出 (14) · 资金1万元",
+      dmi.plus, dmi.minus,
+    ),
+    crossCard(
+      ctx,
+      "DMI金叉死叉·ADX过滤",
+      "ADX > 25 时 +DI 上穿 −DI 买入，下穿卖出 (14) · 资金1万元",
+      dmi.plus, dmi.minus,
+      { entry: (i) => dmi.value[i] !== null && dmi.value[i] > 25 },
+    ),
+    adxCard(ctx, dmi),
     rsiCard(ctx),
     bollingerCard(ctx),
     pairCard(ctx),
