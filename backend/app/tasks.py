@@ -1,11 +1,14 @@
 import asyncio
+import csv
 import json
 import logging
 import math
 import re
+from bisect import bisect_left, bisect_right, insort
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
+from io import StringIO
 from time import monotonic
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -17,6 +20,7 @@ import pandas as pd
 from app.cache import cache, kline_key, quote_key
 from app.config import settings
 from app.database import load_latest, load_rows, upsert_rows
+from app.index_profit import build_index_profit
 
 logger = logging.getLogger(__name__)
 SOURCE = "Yahoo Finance"
@@ -57,7 +61,7 @@ LONG_PERIODS = {"15y", "20y", "25y", "30y", "max"}
 SHORT_PERIODS = {"1d", "5d", "1mo"}
 _client = None
 _correlation_pending = None
-_history_pending = {}
+_pending_requests = {}
 _history_failures = {}
 _latest_observations = {}
 _provider_retry_at = 0
@@ -101,12 +105,12 @@ def _format_error(exc):
 
 async def close_http():
     global _client
-    pending = list(_history_pending.values())
+    pending = list(_pending_requests.values())
     for request in pending:
         request.cancel()
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
-    _history_pending.clear()
+    _pending_requests.clear()
     if _client:
         await _client.aclose()
         _client = None
@@ -347,7 +351,7 @@ async def get_fund_performance(period: str, start: date | None, end: date | None
         raise RuntimeError("未能获取南方基金收益走势，请检查日期范围或稍后重试") from exc
 
 
-async def _fetch_csi(symbol: str, period: str):
+async def _csi_points(symbol: str, period: str):
     code = symbol.split(".")[0]
     today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
     # 非交易日起点可能被填入首个交易日的行情，多取一天并裁掉起点。
@@ -359,14 +363,364 @@ async def _fetch_csi(symbol: str, period: str):
     payload = response.json()
     if payload["code"] != "200" or not payload["data"]:
         raise ValueError("中证指数未返回行情")
-    rows = {}
-    incomplete = []
     for point in payload["data"]:
         if point["indexCode"] != code:
             raise ValueError("中证指数返回了其他指数")
         day = datetime.strptime(point["tradeDate"], "%Y%m%d").date()
         if not start < day <= today:
             continue
+        yield day, point
+
+
+async def _shared_request(key, fetch, *args):
+    pending = _pending_requests.get(key)
+    if pending is None or pending.done():
+        pending = asyncio.create_task(fetch(*args))
+        _pending_requests[key] = pending
+
+        def finish(request):
+            if _pending_requests.get(key) is request:
+                _pending_requests.pop(key, None)
+            if not request.cancelled():
+                request.exception()
+
+        pending.add_done_callback(finish)
+    return await asyncio.shield(pending)
+
+
+async def get_csi_pe(symbol: str):
+    if symbol not in CSI_SYMBOLS:
+        raise ValueError("该标的不支持中证指数估值")
+    key = f"csi:pe:10y:{symbol}"
+    return await _shared_request(key, _load_csi_pe, symbol, key)
+
+
+async def _load_csi_pe(symbol, key):
+    cached = await cache.get(key)
+    if cached:
+        return cached
+    values = {}
+    try:
+        async for day, point in _csi_points(symbol, "max"):
+            if point.get("peg") is None:
+                continue
+            pe = float(point["peg"])
+            if 0 < pe < math.inf:
+                values[day] = pe
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("中证指数 PE 数据获取失败") from exc
+    if not values:
+        raise RuntimeError("中证指数暂无有效 PE 数据")
+
+    days = sorted(values)
+    window = []
+    first = 0
+    result = {}
+    for day in days:
+        cutoff = (day.year - 10, day.month, day.day)
+        while (days[first].year, days[first].month, days[first].day) <= cutoff:
+            window.pop(bisect_left(window, values[days[first]]))
+            first += 1
+        pe = values[day]
+        insort(window, pe)
+        result[day.isoformat()] = {
+            "pe": pe, "percentile": 100 * bisect_right(window, pe) / len(window),
+        }
+    await cache.set(key, result, 300)
+    return result
+
+
+INDEX_ETFS = {
+    "^NDX": ("united-states", "etf/qqq"),
+    "^GSPC": ("united-states", "etf/spy"),
+    "^IXIC": ("united-states", "etf/oneq"),
+    "^DJI": ("united-states", "etf/dia"),
+    "^RUT": ("united-states", "etf/iwm"),
+    "^FTSE": ("united-kingdom", "quote/lon/isf"),
+    "^N225": ("japan", "quote/tyo/1321"),
+    "^KS11": ("south-korea", "quote/krx/226490"),
+}
+STOCK_EXCHANGES = {
+    "KS": ("south-korea", "krx"), "KQ": ("south-korea", "kosdaq"),
+    "T": ("japan", "tyo"), "L": ("united-kingdom", "lon"),
+    "SS": ("china", "sha"), "SZ": ("china", "she"),
+}
+
+
+async def _valuation_number(url, pattern):
+    key = f"valuation:{url}"
+    return await _shared_request(key, _load_valuation_number, key, url, pattern)
+
+
+async def _load_valuation_number(key, url, pattern):
+    cached = await cache.get(key)
+    if cached is not None:
+        return cached
+    try:
+        response = await _client.get(url, headers={"User-Agent": "AssetWise/1.0"}, follow_redirects=True)
+        response.raise_for_status()
+        match = re.search(pattern, response.text)
+        if not match:
+            raise ValueError("缺少估值字段")
+        value = float(match[1].replace(",", ""))
+        if not math.isfinite(value):
+            raise ValueError("无效估值")
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("估值数据获取失败 %s: %s", url, exc)
+        return None
+    await cache.set(key, value, 900)
+    return value
+
+
+def _valuation_market(symbol: str):
+    if not _valid_symbol(symbol):
+        raise ValueError("无效标的")
+    if symbol in INDEX_ETFS:
+        return INDEX_ETFS[symbol]
+    elif symbol in CSI_SYMBOLS:
+        return "china", None
+    elif "." in symbol and symbol.rpartition(".")[2] in STOCK_EXCHANGES:
+        code, _, suffix = symbol.rpartition(".")
+        market, exchange = STOCK_EXCHANGES[suffix]
+        return market, f"quote/{exchange}/{code.lower()}"
+    elif re.fullmatch(r"[A-Z]+(?:[.-][AB])?", symbol):
+        return "united-states", f"stocks/{symbol.lower().replace('.', '-')}"
+    else:
+        raise ValueError("暂无该市场估值")
+
+async def get_valuation(symbol: str):
+    market, path = _valuation_market(symbol)
+    proxy = path.split("/")[-1].upper() if symbol in INDEX_ETFS else None
+    bond = _valuation_number(
+        f"https://tradingeconomics.com/{market}/government-bond-yield",
+        r'"last":(-?[\d.]+),"type":"Bond","name":"[^"]*10Y"',
+    )
+    pe = None
+    if path:
+        pe, rate = await asyncio.gather(
+            _valuation_number(
+                f"https://stockanalysis.com/{path}/",
+                r'>PE Ratio</td>\s*<td[^>]*>(-?[\d,.]+)</td>',
+            ),
+            bond,
+        )
+    else:
+        rate = await bond
+    return {"pe": pe, "proxy": proxy, "yield10y": rate, "market": market}
+
+
+async def _china_yields():
+    async def page(n):
+        response = await _client.get("https://datacenter-web.eastmoney.com/api/data/v1/get", params={
+            "reportName": "RPTA_WEB_TREASURYYIELD", "columns": "SOLAR_DATE,EMM00166466",
+            "sortColumns": "SOLAR_DATE", "sortTypes": -1, "pageSize": 500, "pageNumber": n,
+        })
+        response.raise_for_status()
+        return response.json()["result"]
+
+    first = await page(1)
+    values = {}
+    total = int(first["pages"])
+    if not 1 <= total <= 50:
+        raise ValueError("国债收益率分页异常")
+    for start in range(1, total + 1, 4):
+        pages = await asyncio.gather(*(page(n) for n in range(max(2, start), min(start + 4, total + 1))))
+        if start == 1:
+            pages.insert(0, first)
+        for result in pages:
+            for row in result["data"]:
+                values[row["SOLAR_DATE"][:10]] = row["EMM00166466"]
+    return values
+
+
+async def _international_yields(market):
+    code = {"united-kingdom": "GBR", "japan": "JPN", "south-korea": "KOR"}[market]
+    response = await _client.get(
+        "https://sdmx.oecd.org/public/rest/data/OECD.SDD.STES,DSD_STES@DF_FINMARK,/"
+        f"{code}.M.IRLT.PA.....", params={"startPeriod": "1990-01", "format": "csvfile"},
+        follow_redirects=True, timeout=25,
+    )
+    response.raise_for_status()
+    values = {}
+    for row in csv.DictReader(StringIO(response.text)):
+        if row["REF_AREA"] != code or not row["OBS_VALUE"]:
+            continue
+        start = date.fromisoformat(row["TIME_PERIOD"] + "-01")
+        end = (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        if end < date.today():
+            values[end.isoformat()] = float(row["OBS_VALUE"])
+    return values
+
+
+async def _load_bond_history(key, market):
+    try:
+        if market == "united-states":
+            rows, metadata = await _history("^TNX", "max")
+            values = {row["date"]: row["close"] for row in rows}
+            source = metadata.get("source") or SOURCE
+        elif market == "china":
+            values = await _china_yields()
+            source = "东方财富"
+        else:
+            values = await _international_yields(market)
+            source = "OECD 月均"
+        series = [{"date": day, "value": value} for day, value in sorted(values.items())
+                  if isinstance(value, (int, float)) and math.isfinite(value)]
+        if not series:
+            raise ValueError("未返回有效利率")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, RuntimeError, csv.Error) as exc:
+        logger.warning("%s 历史国债收益率获取失败: %s", market, exc)
+        raise RuntimeError("无法获取对应市场的历史国债收益率") from exc
+    result = {"market": market, "source": source, "series": series,
+              "monthly": market not in ("china", "united-states")}
+    await cache.set(key, result, 3600)
+    return result
+
+
+async def get_bond_history(symbol: str):
+    market, _ = _valuation_market(symbol)
+    key = f"valuation:10y:{market}"
+    cached = await cache.get(key)
+    if cached:
+        return cached
+    return await _shared_request(key, _load_bond_history, key, market)
+
+
+INDEX_PE_PAGES = {
+    "^NDX": "nasdaq-100", "^GSPC": "sp-500", "^DJI": "dow-jones", "^RUT": "russell-2000",
+}
+
+
+def _annual_income(html):
+    periods = re.search(r'overviewPeriods:\{[^}]*?fiscalYear:(\[[^]]+\])', html)
+    income = re.search(r'\bnetinccmn:(\[[^]]+\])', html)
+    if not periods or not income:
+        raise ValueError("缺少财报年度或净利润")
+    years = json.loads(periods[1])
+    amounts = json.loads(income[1])
+    if len(years) != len(amounts):
+        raise ValueError("财报年度与净利润不匹配")
+    prior = re.search(r'prior:\{[^}]*?\bnetinccmn:\[(-?\d+(?:\.\d+)?)\][^}]*\},priorFiscalYear:\["(\d{4})"\]', html)
+    if prior and prior[2] not in years:
+        years.append(prior[2])
+        amounts.append(float(prior[1]))
+    return {
+        str(year): amount for year, amount in zip(years, amounts)
+        if re.fullmatch(r"\d{4}", str(year)) and type(amount) in (int, float) and math.isfinite(amount)
+    }
+
+
+def _financial_pe(html):
+    dates = re.search(r'overviewPeriods:\{datekey:(\[[^]]+\])', html)
+    ratios = re.search(r'\bdata:\{pe:(\[[^]]+\])', html)
+    if not dates or not ratios:
+        return {}
+    days = json.loads(dates[1])
+    values = json.loads(ratios[1])
+    if len(days) != len(values):
+        raise ValueError("财报日期与 PE 不匹配")
+    result = {
+        day: pe for day, pe in zip(days, values)
+        if isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)
+        and type(pe) in (int, float) and 0 < pe < math.inf
+    }
+    latest = re.search(r'ttm:\{datekey:"(\d{4}-\d{2}-\d{2})",pe:([\d.]+),', html)
+    if latest and 0 < float(latest[2]) < math.inf:
+        result[latest[1]] = float(latest[2])
+    return result
+
+
+def _monthly_pe(html):
+    series = re.search(r'\bdetailPE_data\s*=\s*\[([^;]+)\]\s*;', html)
+    if not series:
+        raise ValueError("缺少月度 PE 序列")
+    # Date.UTC 的月份从 0 开始。
+    points = re.findall(r'Date\.UTC\((\d{4}),\s*(1[01]|\d),\s*1\),\s*([\d.]+)\]', series[1])
+    return {f"{year}-{int(month) + 1:02d}": float(pe)
+            for year, month, pe in points if 0 < float(pe) < math.inf}
+
+
+async def get_annual_earnings(symbol: str):
+    _, path = _valuation_market(symbol)
+    if symbol in INDEX_PE_PAGES:
+        url = f"https://worldperatio.com/index/{INDEX_PE_PAGES[symbol]}/"
+        source = f"World PE Ratio（{path.split('/')[-1].upper()}）"
+        kind = "pe"
+    elif symbol in INDEX_ETFS or symbol in CSI_SYMBOLS:
+        raise ValueError("暂无该指数的历史盈利来源")
+    else:
+        url = f"https://stockanalysis.com/{path}/financials/"
+        source = "Stock Analysis 年度财报"
+        kind = "income"
+    key = f"earnings:annual:v3:{symbol}"
+    return await _shared_request(key, _load_annual_earnings, key, url, source, kind)
+
+
+async def _load_annual_earnings(key, url, source, kind):
+    cached = await cache.get(key)
+    if cached:
+        return cached
+    try:
+        response = await _client.get(url, headers={"User-Agent": "AssetWise/1.0"}, follow_redirects=True)
+        response.raise_for_status()
+        if kind == "pe":
+            history = _monthly_pe(response.text)
+            values = {month[:4]: pe for month, pe in history.items() if month.endswith("-12")}
+        else:
+            values = _annual_income(response.text)
+            try:
+                history = _financial_pe(response.text)
+            except (ValueError, OverflowError) as exc:
+                logger.warning("历史 PE 解析失败 %s: %s", url, exc)
+                history = {}
+        if not values:
+            raise ValueError("无有效年度数据")
+    except (httpx.HTTPError, ValueError, OverflowError) as exc:
+        logger.warning("年度盈利数据获取失败 %s: %s", url, exc)
+        raise RuntimeError("暂时无法获取年度盈利数据") from exc
+    result = {"kind": kind, "source": source, "values": values, "peHistory": history}
+    if kind == "income":
+        currency = re.search(r'details:\{[^}]*?\bcurrency:"([A-Z]{3})"', response.text)
+        result["currency"] = currency[1] if currency else None
+    await cache.set(key, result, 6 * 3600)
+    return result
+
+
+async def _load_index_profit(key, symbol, last_year):
+    try:
+        result = await build_index_profit(_client, symbol, last_year, get_annual_earnings)
+    except RuntimeError as exc:
+        # 汇总任务可能在两次轮询之间失败，下一次请求也要能读到失败原因。
+        await cache.set(key, {"error": str(exc)}, 60)
+        raise
+    ttl = 300 if result.get("warning") else (6 * 3600 if result["points"] else 1800)
+    await cache.set(key, result, ttl)
+    return result
+
+
+async def get_index_profit(symbol: str, *, cached_only=False):
+    if symbol not in INDEX_ETFS and symbol not in CSI_SYMBOLS:
+        raise ValueError("暂无该指数历史成分名单")
+    last_year = date.today().year - 1
+    key = f"profit:members:v3:{symbol}:{last_year}"
+    cached = await cache.get(key)
+    if cached and cached.get("error"):
+        raise RuntimeError(cached["error"])
+    if cached is not None or cached_only:
+        return cached
+    # 首次汇总可能超过单次 HTTP 请求时限，后续轮询共享同一任务。
+    try:
+        return await asyncio.wait_for(
+            _shared_request(key, _load_index_profit, key, symbol, last_year), timeout=5,
+        )
+    except asyncio.TimeoutError:
+        return {"pending": True}
+
+
+async def _fetch_csi(symbol: str, period: str):
+    rows = {}
+    incomplete = []
+    async for day, point in _csi_points(symbol, period):
         if point["open"] is None:
             if point["tradingVol"]:
                 incomplete.append(day)
@@ -471,19 +825,7 @@ async def _history(symbol: str, period: str, interval: str = "1d", *, force_refr
             _remember_observation(symbol, *cached)
         return cached
     key = kline_key(symbol, period, interval)
-    pending = _history_pending.get(key)
-    if pending is None or pending.done():
-        pending = asyncio.create_task(_load_history(symbol, period, interval, ttl, is_live))
-        _history_pending[key] = pending
-
-        def finish(request):
-            if _history_pending.get(key) is request:
-                _history_pending.pop(key, None)
-            if not request.cancelled():
-                request.exception()
-
-        pending.add_done_callback(finish)
-    return await asyncio.shield(pending)
+    return await _shared_request(key, _load_history, symbol, period, interval, ttl, is_live)
 
 
 async def _load_history(symbol, period, interval, ttl, is_live):
@@ -737,14 +1079,16 @@ async def _fetch_spark(symbols: list[str], period: str) -> dict[str, tuple[list[
 
 async def get_quotes_batch(symbols: list[str], period: str = "5d"):
     """批量获取多只股票最近行情，返回 {symbol: rows}"""
+    symbols = list(dict.fromkeys(filter(_valid_symbol, symbols)))
     quotes = {}
     if period in SHORT_PERIODS:
         missing = []
-        for symbol in filter(_valid_symbol, symbols):
-            if symbol in DAILY_SOURCES:
-                continue
-            ttl = LIVE_TTL if _is_live(symbol) else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
-            cached = _read_market_cache(await cache.get(quote_key(symbol, period)), ttl, _is_live(symbol))
+        candidates = [s for s in symbols if s not in DAILY_SOURCES]
+        entries = await cache.get_many([quote_key(s, period) for s in candidates]) if candidates else []
+        for symbol, entry in zip(candidates, entries):
+            is_live = _is_live(symbol)
+            ttl = LIVE_TTL if is_live else min(settings.redis_ttl_short, MAX_CLOSED_TTL)
+            cached = _read_market_cache(entry, ttl, is_live)
             if cached and not _freshness_warning(symbol, *cached) and not _older_than_known(symbol, *cached):
                 quotes[symbol] = cached
             else:

@@ -1,5 +1,5 @@
 // RSI、KDJ、DMI 各占图表底部一个独立区域；同时开启越多，每个区域越窄，给 K 线留出空间
-const BAND_BY_COUNT = [0, 0.3, 0.2, 0.15];
+const BAND_BY_COUNT = [0, 0.3, 0.2, 0.15, 0.12];
 
 export const DEFAULT_INDICATOR_PARAMS = {
   ma: [20, 60, 120],

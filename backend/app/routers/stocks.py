@@ -5,7 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.config import settings
 from app.models import DataResponse
-from app.tasks import FUND_SYMBOL, get_correlation_history, get_fund_performance, get_quotes_batch, get_stock_snapshot
+from app.tasks import (
+    FUND_SYMBOL, get_annual_earnings, get_bond_history, get_correlation_history, get_csi_pe,
+    get_fund_performance, get_index_profit, get_quotes_batch, get_stock_snapshot, get_valuation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +74,55 @@ async def get_correlations():
 async def fund_performance(period: str = "1y", start: date | None = None, end: date | None = None):
     try:
         return await get_fund_performance(period, start, end)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/{symbol}/bond-history")
+async def stock_bond_history(symbol: str):
+    try:
+        return await get_bond_history(symbol.upper())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/{symbol}/profit-index")
+async def stock_profit_index(symbol: str, cached_only: bool = False):
+    try:
+        result = await get_index_profit(symbol.upper(), cached_only=cached_only)
+        return result if result is not None else {"cached": False}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/{symbol}/earnings")
+async def stock_earnings(symbol: str):
+    try:
+        return await get_annual_earnings(symbol.upper())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/{symbol}/valuation")
+async def stock_valuation(symbol: str):
+    try:
+        return await get_valuation(symbol.upper())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/{symbol}/pe")
+async def stock_pe(symbol: str):
+    try:
+        return await get_csi_pe(symbol.upper())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

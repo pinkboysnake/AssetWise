@@ -9,6 +9,7 @@ import httpx
 
 from app import tasks
 from app.cache import MemoryCache, RedisCache
+from app.index_profit import chain_profits, historical_members
 from app.tasks import _history, _valid_symbol, get_latest_nas100_data
 
 
@@ -68,6 +69,9 @@ def daily_payload(days, symbol="^NDX", base=100.0):
 
 
 class NullCache:
+    async def get_many(self, keys):
+        return [None] * len(keys)
+
     async def get(self, key):
         return None
 
@@ -100,7 +104,180 @@ async def yahoo_response(payload, status=200):
             await tasks.close_http()
 
 
+class IndexProfitTests(unittest.IsolatedAsyncioTestCase):
+    def test_year_end_membership_excludes_future_changes_and_duplicate_share_classes(self):
+        data = ('date,tickers\n2023-12-15,"AAA,GOOG,GOOGL"\n'
+                '2024-01-02,"BBB,GOOG,GOOGL"\n2025-01-01,"CCC,GOOGL"\n')
+        self.assertEqual(historical_members(data, range(2023, 2026), 2),
+                         {2023: {"AAA", "GOOGL"}, 2024: {"BBB", "GOOGL"}})
+
+    def test_reconstituted_basket_uses_same_companies_in_both_years(self):
+        reports = {
+            "A": {"values": {"2022": 100, "2023": 110, "2024": 120}, "currency": "USD"},
+            "B": {"values": {"2022": -10, "2023": -2}, "currency": "USD"},
+            "C": {"values": {"2023": 20, "2024": 60}, "currency": "EUR"},
+        }
+        rates = {2023: {"EUR": 2, "USD": 1}, 2024: {"EUR": 1, "USD": 1}}
+        points, gaps = chain_profits([2023, 2024], {2023: {"A", "B"}, 2024: {"A", "C"}},
+                                     reports, rates, "USD")
+        self.assertFalse(gaps)
+        self.assertEqual(points[0], {"year": 2022, "profit": 1})
+        self.assertAlmostEqual(points[1]["profit"], 108 / 90)
+        self.assertAlmostEqual(points[2]["profit"], (108 / 90) * (180 / 120))
+
+    def test_missing_pairs_break_chain_instead_of_dropping_unavailable_members(self):
+        reports = {"A": {"values": {"2021": 10, "2022": 20, "2023": 20, "2024": 25}, "currency": "USD"}}
+        points, gaps = chain_profits(range(2022, 2026), {2022: {"A"}, 2023: {"A", "B"}, 2024: {"A"}},
+                                     reports, {}, "USD")
+        self.assertEqual(points[0], {"year": 2023, "profit": 1})
+        self.assertEqual(points[-1]["profit"], 1.25)
+        self.assertEqual(gaps[0]["missing"], ["B"])
+        self.assertIn("名单", gaps[-1]["reason"])
+
+    async def test_profit_history_starts_at_first_snapshot_and_fills_older_fiscal_years(self):
+        def respond(request):
+            if request.url.host == "raw.githubusercontent.com":
+                return httpx.Response(200, text="date,tickers\n2017-01-01,AAA\n2026-01-01,AAA\n")
+            if request.url.host == "www.sec.gov":
+                return httpx.Response(200, json={"0": {"ticker": "AAA", "cik_str": 123}})
+            facts = [{"form": "10-K", "start": f"{y-1}-10-01", "end": f"{y}-09-30",
+                      "filed": f"{y}-11-01", "val": y - 2015} for y in range(2016, 2026)]
+            facts.append({**facts[0], "start": "2016-07-01", "val": 900})
+            return httpx.Response(200, json={"units": {"USD": facts}})
+
+        fetch = AsyncMock(return_value={"currency": "USD", "values": {"2025": 20}})
+        async with yahoo_response(respond):
+            with patch.dict("app.index_profit.CHANGES", {"^NDX": ("nasdaq100", 1)}):
+                result = await tasks.build_index_profit(tasks._client, "^NDX", 2025, fetch)
+        self.assertFalse(result["gaps"])
+        self.assertEqual([p["year"] for p in result["points"]], list(range(2016, 2026)))
+        self.assertAlmostEqual(result["points"][-1]["profit"], 20)
+        self.assertTrue(result["sec"])
+
+    async def test_sec_denial_keeps_available_profit_pairs(self):
+        def respond(request):
+            if request.url.host == "raw.githubusercontent.com":
+                return httpx.Response(200, text="date,tickers\n2024-01-01,EA\n2026-01-01,EA\n")
+            self.assertEqual(request.url.host, "www.sec.gov")
+            return httpx.Response(403)
+
+        fetch = AsyncMock(return_value={"currency": "USD", "values": {"2024": 10, "2025": 12}})
+        async with yahoo_response(respond):
+            with patch.dict("app.index_profit.CHANGES", {"^NDX": ("nasdaq100", 1)}):
+                result = await tasks.build_index_profit(tasks._client, "^NDX", 2025, fetch)
+        self.assertIn("SEC", result["warning"])
+        self.assertEqual(result["points"][-1]["profit"], 1.2)
+        self.assertEqual(result["gaps"][0]["missing"], ["EA"])
+
+    async def test_unsupported_index_reports_missing_archive_without_falling_back_to_pe(self):
+        async with yahoo_response({}) as requests:
+            self.assertIsNone(await tasks.get_index_profit("^N225", cached_only=True))
+            result = await tasks.get_index_profit("^N225")
+        self.assertEqual(requests, [])
+        self.assertEqual(result["points"], [])
+        self.assertIn("历史年末成分名单", result["gaps"][0]["reason"])
+
+
+class ValuationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chinese_bond_history_orders_pages_and_reuses_market_cache(self):
+        def respond(request):
+            page = int(request.url.params["pageNumber"])
+            return httpx.Response(200, json={"result": {"pages": 2, "data": [{
+                "SOLAR_DATE": f"2025-01-0{4-page} 00:00:00", "EMM00166466": page + 0.25,
+            }]}})
+
+        async with yahoo_response(respond) as requests:
+            with patch("app.tasks.cache", MemoryCache()):
+                first = await tasks.get_bond_history("000922.CSI")
+                second = await tasks.get_bond_history("000015.SH")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(first, second)
+        self.assertEqual(first["series"], [{"date": "2025-01-02", "value": 2.25},
+                                           {"date": "2025-01-03", "value": 1.25}])
+
+    async def test_oecd_monthly_rate_dated_at_period_end(self):
+        csv = "REF_AREA,TIME_PERIOD,OBS_VALUE\nJPN,2024-02,-0.12\nKOR,2024-02,3\n"
+        async with yahoo_response(lambda req: httpx.Response(200, text=csv)):
+            result = await tasks.get_bond_history("^N225")
+        self.assertTrue(result["monthly"])
+        self.assertEqual(result["series"], [{"date": "2024-02-29", "value": -0.12}])
+
+    async def test_annual_earnings_use_december_only_and_cache_results(self):
+        html = "detailPE_data = [[Date.UTC(2024, 10, 1),30],[Date.UTC(2024, 11, 1),22.5],];"
+        async with yahoo_response(lambda req: httpx.Response(200, text=html)) as requests:
+            with patch("app.tasks.cache", MemoryCache()):
+                results = await asyncio.gather(*(tasks.get_annual_earnings("^NDX") for _ in range(2)))
+                self.assertEqual(results[0], await tasks.get_annual_earnings("^NDX"))
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(results[0]["values"], {"2024": 22.5})
+        self.assertEqual(results[0]["peHistory"], {"2024-11": 30, "2024-12": 22.5})
+        self.assertEqual(results[0]["kind"], "pe")
+
+    async def test_financials_match_fiscal_years_and_reject_misaligned_columns(self):
+        periods = 'overviewPeriods:{datekey:[],fiscalYear:["2025","2024","2023"]}'
+        html = 'netinccmn:[-3,null,12],' + periods
+        async with yahoo_response(lambda req: httpx.Response(200, text=html)):
+            result = await tasks.get_annual_earnings("AAPL")
+        self.assertEqual(result["values"], {"2025": -3, "2023": 12})
+        with self.assertRaises(ValueError):
+            tasks._annual_income("netinccmn:[1]," + periods)
+
+    def test_financial_pe_aligns_dates_and_skips_loss_years(self):
+        html = ('data:{pe:[25.5,null,-4],peForward:[22,23,24]},'
+                'ttm:{datekey:"2026-12-21",pe:27.2,peForward:25},'
+                'overviewPeriods:{datekey:["2026-09-26","2025-09-27","2024-09-28"]}')
+        self.assertEqual(tasks._financial_pe(html), {"2026-09-26": 25.5, "2026-12-21": 27.2})
+
+    async def test_concurrent_us_valuations_share_one_bond_request(self):
+        def respond(request):
+            if request.url.host == "tradingeconomics.com":
+                return httpx.Response(200, text='{"last":4.1,"type":"Bond","name":"US 10Y"}')
+            return httpx.Response(200, text="<td>PE Ratio</td><td>30</td>")
+
+        async with yahoo_response(respond) as requests:
+            results = await asyncio.gather(*(tasks.get_valuation(s) for s in ["AAPL", "MSFT", "AAPL"]))
+        self.assertEqual(len(requests), 3)
+        self.assertEqual([result["yield10y"] for result in results], [4.1] * 3)
+
+    async def test_index_uses_matching_etf_and_local_bond(self):
+        def respond(request):
+            if request.url.path == "/quote/tyo/1321/":
+                return httpx.Response(200, text='<td>PE Ratio</td><td class="value">20.46</td>')
+            self.assertEqual(request.url.path, "/japan/government-bond-yield")
+            return httpx.Response(200, text='{"last":2.699,"type":"Bond","name":"Japan 10Y"}')
+
+        async with yahoo_response(respond):
+            self.assertEqual(await tasks.get_valuation("^N225"), {
+                "pe": 20.46, "proxy": "1321", "market": "japan", "yield10y": 2.699,
+            })
+
+    async def test_missing_yield_preserves_stock_pe(self):
+        def respond(request):
+            if request.url.path == "/stocks/aapl/":
+                return httpx.Response(200, text="<td>PE Ratio</td><td>30</td>")
+            return httpx.Response(503)
+
+        async with yahoo_response(respond):
+            with self.assertLogs("app.tasks", "WARNING"):
+                result = await tasks.get_valuation("AAPL")
+        self.assertEqual(result["pe"], 30)
+        self.assertIsNone(result["proxy"])
+        self.assertIsNone(result["yield10y"])
+
+
 class DividendIndexTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pe_uses_only_valid_trailing_ten_year_observations(self):
+        points = [("20140102", 1), ("20150102", 9), ("20160104", None),
+                  ("20200102", -1), ("20240102", 5), ("20240103", 5)]
+        async with yahoo_response({"code": "200", "data": [
+            {"indexCode": "H30269", "tradeDate": day, "peg": pe}
+            for day, pe in reversed(points)
+        ]}):
+            result = await tasks.get_csi_pe("H30269.CSI")
+        self.assertEqual(len(result), 4)
+        self.assertEqual(result["2024-01-02"], {"pe": 5, "percentile": 50})
+        self.assertAlmostEqual(result["2024-01-03"]["percentile"], 200 / 3)
+
     async def test_chart_and_watchlist_use_csi_daily_bars(self):
         def respond(request):
             params = request.url.params
@@ -534,6 +711,18 @@ class YahooFinanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fetch.await_count, 1)
         self.assertEqual(second["^NDX"][-1]["source"], "Yahoo Finance")
         self.assertIsNotNone(second["^NDX"][-1]["market_time"])
+
+    async def test_duplicate_quotes_use_one_ordered_redis_read(self):
+        store = RedisCache("redis://localhost:6380")
+        client = AsyncMock()
+        store._client = client
+        client.mget.return_value = [None, None]
+        with patch("app.tasks.cache", store), \
+                patch("app.tasks._fetch_spark", AsyncMock(return_value={})) as fetch, \
+                patch("app.tasks._history", AsyncMock(return_value=None)):
+            await tasks.get_quotes_batch(["MSFT", "AAPL", "MSFT"])
+        client.mget.assert_awaited_once_with([tasks.quote_key(s, "5d") for s in ["MSFT", "AAPL"]])
+        fetch.assert_awaited_once_with(["MSFT", "AAPL"], "5d")
 
     async def test_redis_reads_have_a_timeout(self):
         client = AsyncMock()

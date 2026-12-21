@@ -29,6 +29,9 @@ const names = new Set([
   "load",
   "storeQuote",
   "mergeRows",
+  "dailyRows",
+  "requestHistory",
+  "saveSnapshot",
   "recordRefreshFailure",
   "refreshLive",
   "refreshQuotes",
@@ -51,7 +54,7 @@ test("RSI chart data retains warmup gaps, clears on disable, and reserves a sepa
     new URL("../src/components/CandleChart.vue", import.meta.url), "utf8",
   ));
   const parsed = compileScript(candle, { id: "rsi-chart-test" });
-  const names = new Set(["paneBottom", "bandOffsets", "applyScaleMargins", "updateRsi", "updateKdj", "updateDmi"]);
+  const names = new Set(["paneBottom", "lowerHeight", "bandOffsets", "applyScaleMargins", "updateRsi", "updateKdj", "updateDmi", "updatePe"]);
   const code = parsed.scriptSetupAst.filter(node =>
     node.type === "FunctionDeclaration" && names.has(node.id.name),
   ).map(node => candle.scriptSetup.content.slice(node.start, node.end)).join("\n");
@@ -61,7 +64,15 @@ test("RSI chart data retains warmup gaps, clears on disable, and reserves a sepa
   const kdjSeries = key => ({ setData: data => { kdjPoints[key] = data; } });
   const dmiPoints = {};
   const dmiSeries = key => ({ setData: data => { dmiPoints[key] = data; } });
+  const peSeries = {
+    applyOptions() {},
+    setData(data) { this.data = data; },
+    priceScale: () => ({ applyOptions: options => { margins.pe = options; } }),
+  };
   const state = {
+    peLine: { ...peSeries },
+    percentileLine: { ...peSeries },
+    peValues: { value: [{ pe: 7.3, percentile: 66 }] },
     oscillatorBand,
     oscillatorHeight,
     props: { showVolume: true, showMacd: true, showRsi: false, showKdj: false, showDmi: false, bars: [] },
@@ -150,6 +161,17 @@ test("RSI chart data retains warmup gaps, clears on disable, and reserves a sepa
   assert.ok(1 - margins.dmi.scaleMargins.bottom < margins.rsi.scaleMargins.top, "DMI sits above RSI");
   assert.ok(1 - margins.rsi.scaleMargins.bottom < margins.kdj.scaleMargins.top);
   assert.deepEqual(legendOffset(2, true, true, true), { bottom: "47%" });
+  state.props.showPe = true;
+  state.applyScaleMargins();
+  state.updatePe();
+  assert.ok(1 - margins.pe.scaleMargins.bottom < margins.dmi.scaleMargins.top);
+  assert.ok(margins.right.scaleMargins.bottom < 0.9);
+  assert.equal(state.peLine.data[0].value, 7.3);
+  assert.equal(state.percentileLine.data[0].value, 66);
+  assert.equal(state.percentileLine.data[1].value, undefined);
+  state.props.showPe = false;
+  state.updatePe();
+  assert.equal(state.percentileLine.data.length, 0);
   state.props.showRsi = false;
   state.props.showKdj = false;
   state.applyScaleMargins();
@@ -1250,6 +1272,28 @@ test("strategy chart toggles, resizes and persists collapsed or expanded state",
   assert.match(template, /ref="plotArea"/);
 });
 
+test("risk premium subtracts the local 10Y yield in percentage points and requires positive PE", () => {
+  const source = descriptor.scriptSetup.content;
+  const state = {
+    computed, valuation: ref({ pe: 20, yield10y: 4 }), peSymbol: ref(null),
+    latest: ref({ date: "2026-12-18" }), peHistory: ref({ "2026-12-18": { pe: 10 } }),
+  };
+  vm.runInNewContext(
+    source.slice(source.indexOf("const currentPe ="), source.indexOf("const marketNames =")) +
+      "\nthis.result = premium;",
+    state,
+  );
+  assert.equal(state.result.value, 1);
+  state.valuation.value.pe = 50;
+  assert.equal(state.result.value, -2);
+  state.valuation.value.pe = -5;
+  assert.equal(state.result.value, null);
+  state.peSymbol.value = "000922.CSI";
+  assert.equal(state.result.value, 6);
+  state.valuation.value.yield10y = null;
+  assert.equal(state.result.value, null);
+});
+
 test("market chart renders four daily metrics and updates for data, symbol and loading", async () => {
   const declarations = script.scriptSetupAst
     .filter(
@@ -1395,6 +1439,8 @@ test("shared reference loader retains zero T-Bill rates and deduplicates request
 
 function workspace(overrides = {}) {
   const state = {
+    chartSnapshots: new Map(),
+    historyRequests: new Map(),
     rows: { value: [bar("2025-01-02", 90), bar("2026-10-30", 100)] },
     symbol: { value: "^NDX" },
     period: { value: "10y" },
@@ -1450,6 +1496,45 @@ test("background refresh fetches five days and merges without losing history", a
   );
   assert.equal(state.quotes.value["^NDX"].close, 105);
   assert.equal(state.quotes.value["^NDX"].change, 4);
+});
+
+test("recent charts preview immediately and share revalidation without overwriting newer prices", async () => {
+  const state = workspace();
+  await state.load();
+  let release;
+  let calls = 0;
+  state.fetchStockData = () => {
+    calls++;
+    return new Promise(resolve => { release = resolve; });
+  };
+  const first = state.load();
+  const second = state.load();
+  assert.equal(state.rows.value.at(-1).close, 105);
+  assert.equal(state.loading.value, true);
+  assert.equal(calls, 1);
+  release({ data: { data: [bar("2026-10-30", 98)] } });
+  await Promise.all([first, second]);
+  assert.equal(state.rows.value.at(-1).close, 105);
+  assert.match(state.dataWarning.value, /较旧/);
+  assert.equal(state.historyRequests.size, 0);
+});
+
+test("returning to an instrument reuses indicator history and merges the new close", async () => {
+  const state = workspace({ strategySymbol: "" });
+  const downloads = [];
+  state.fetchStockData = async (code, period) => {
+    if (period === "max") downloads.push(code);
+    const data = [bar("2026-11-02", downloads.length + 100)];
+    if (period === "max") data.unshift(bar("2001-01-01", 10));
+    return { data: { data }, timestamp: "2026-11-02T15:00:00Z" };
+  };
+  for (const code of ["AAPL", "MSFT", "AAPL"]) {
+    state.symbol.value = code;
+    await state.load();
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(downloads, ["AAPL", "MSFT"]);
+  assert.deepEqual(Array.from(state.strategyRows.value, row => row.close), [10, 102]);
 });
 
 test("foreground load still requests the selected full period", async () => {
@@ -1586,7 +1671,7 @@ test("twenty-year daily history can fit the full chart viewport", () => {
     .filter(
       (node) =>
         node.type === "FunctionDeclaration" &&
-        ["colors", "paneBottom"].includes(node.id.name),
+        ["colors", "paneBottom", "lowerHeight"].includes(node.id.name),
     )
     .map((node) =>
       chartDescriptor.scriptSetup.content.slice(node.start, node.end),

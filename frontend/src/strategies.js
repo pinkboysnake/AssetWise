@@ -2352,7 +2352,7 @@ function monthlyRegularDcaCard(ctx) {
   });
 }
 
-function percentileOfSorted(sorted, percent) {
+export function percentileOfSorted(sorted, percent) {
   const position = ((sorted.length - 1) * percent) / 100;
   const lower = Math.floor(position);
   const upper = Math.ceil(position);

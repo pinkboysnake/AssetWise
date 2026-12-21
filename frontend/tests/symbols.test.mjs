@@ -22,6 +22,7 @@ test("TradingView links carry the selected instrument and chart interval", () =>
   for (const [symbol, interval, expected] of [
     ["^NDX", "W", "NASDAQ:NDX"], ["AAPL", "M", "AAPL"],
     ["000660.KS", "D", "KRX:000660"], ["CRCL", "W", "NYSE:CRCL"],
+    ["GC=F", "D", "COMEX:GC1!"], ["SI=F", "W", "COMEX:SI1!"],
     ["BTC-USD", "D", "BTCUSD"], ["CL=F", "D", "NYMEX:CL1!"],
   ]) {
     const url = new URL(tradingViewChartUrl(symbol, interval));

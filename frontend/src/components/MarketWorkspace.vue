@@ -43,6 +43,9 @@ import {
   ZoomOut,
 } from "lucide-vue-next";
 import CandleChart from "./CandleChart.vue";
+import ProfitChart from "./ProfitChart.vue";
+import PeHistoryChart from "./PeHistoryChart.vue";
+import RiskPremiumPage from "./RiskPremiumPage.vue";
 import FundPerformance from "./FundPerformance.vue";
 import ClockLabel from "./ClockLabel.vue";
 import FearGreedGauge from "./FearGreedGauge.vue";
@@ -56,18 +59,23 @@ import FinvizMap from "./FinvizMap.vue";
 import PaperTrading from "./PaperTrading.vue";
 import PortfolioAnalysis from "./PortfolioAnalysis.vue";
 import {
+  fetchAnnualEarnings,
+  fetchBondHistory,
   fetchFearGreed,
+  fetchIndexPe,
   fetchNAS100Data,
   fetchStockData,
   fetchStockQuotes,
   fetchStocksList,
   fetchSystemStatus,
+  fetchValuation,
 } from "../api/stockService";
 import { getStoredUser, logout } from "../api/authService";
-import { compact, number, percentText, price as marketPrice, signed, ticker } from "../format";
-import { DIVIDEND_INDICES, FEATURED_STOCKS, FUND_SYMBOL, SYMBOL_NAMES as names, isValidSymbol, matchesSymbol, tradingViewChartUrl } from "../symbols";
+import { compact, number, percentText, price as marketPrice, signed, signedPct, ticker } from "../format";
+import { DIVIDEND_INDICES, FEATURED_STOCKS, FUND_SYMBOL, METAL_FUTURES, SYMBOL_NAMES as names, isValidSymbol, matchesSymbol, tradingViewChartUrl } from "../symbols";
 import { DEFAULT_THEME, THEME_OPTIONS } from "../theme";
 import { marketMetrics } from "../strategies";
+import { annualComparison } from "../profitIndex";
 import {
   INDICATOR_PARAM_BOUNDS,
   clampParam,
@@ -202,6 +210,9 @@ function keyNavigationMove(event, id) {
 }
 const pageView = computed(() =>
   [
+    "profit",
+    "pe",
+    "premium",
     "paper",
     "portfolio",
     "bill",
@@ -379,6 +390,11 @@ if (!readStorage("assetwise.favorites.featured-stocks")) {
   for (const code of FEATURED_STOCKS)
     if (!favorites.value.includes(code)) favorites.value.push(code);
 }
+if (!readStorage("assetwise.favorites.metal-futures")) {
+  writeStorage("assetwise.favorites.metal-futures", "1");
+  for (const code of METAL_FUTURES)
+    if (!favorites.value.includes(code)) favorites.value.push(code);
+}
 const symbols = ref(["^NDX"]);
 const loadedCustomSymbols = readJsonStorage("assetwise.symbols.custom", []);
 const customSymbols = ref(
@@ -390,10 +406,12 @@ watch(
   { deep: true },
 );
 const allSymbols = computed(() => [
-  ...new Set([...symbols.value, FUND_SYMBOL, ...DIVIDEND_INDICES, ...FEATURED_STOCKS, ...customSymbols.value]),
+  ...new Set([...symbols.value, FUND_SYMBOL, ...DIVIDEND_INDICES, ...FEATURED_STOCKS, ...METAL_FUTURES, ...customSymbols.value]),
 ]);
 const rows = ref([]);
 const strategyRows = ref([]);
+const chartSnapshots = new Map();
+const historyRequests = new Map();
 let strategySymbol = "";
 const quotes = ref({});
 const fearGreed = ref({ stock: null, crypto: null });
@@ -639,21 +657,24 @@ const periods = [
   { value: "30y", label: "30年" },
 ];
 const title = computed(() => names[symbol.value] || symbol.value);
+const profitPeriods = periods.filter(item => !["6mo", "15y", "25y"].includes(item.value));
 const isFund = computed(() => symbol.value === FUND_SYMBOL);
 const fundChart = computed(() => isFund.value && view.value === "chart");
 const fundSummary = ref(null);
 const price = (value, code = symbol.value) =>
-  code === FUND_SYMBOL ? number(value, 4) : marketPrice(value);
+  code === FUND_SYMBOL ? number(value, 4) : code === "SI=F" ? number(value, 3) : marketPrice(value);
 const priceChange = computed(() => {
   const value = quote.value?.change;
-  return isFund.value && Number.isFinite(value)
-    ? `${value > 0 ? "+" : ""}${number(value, 4)}`
+  return (isFund.value || symbol.value === "SI=F") && Number.isFinite(value)
+    ? `${value > 0 ? "+" : ""}${price(value)}`
     : signed(value);
 });
 const isIndex = (value) => value.startsWith("^") || DIVIDEND_INDICES.includes(value);
 const isTreasury = (value) => ["^IRX", "^FVX", "^TNX", "^TYX"].includes(value);
-const stockCurrency = computed(() => symbol.value === "000660.KS" ? "KRW" : "USD");
+const isMetalFuture = computed(() => METAL_FUTURES.includes(symbol.value));
+const priceUnit = computed(() => isMetalFuture.value ? "美元/盎司" : symbol.value === "000660.KS" ? "KRW" : "USD");
 const exchangeOf = (value) =>
+  METAL_FUTURES.includes(value) ? "COMEX" :
   value === "CRCL" ? "NYSE" :
   value === "000660.KS" ? "KRX" :
   value === FUND_SYMBOL ? "场外基金" :
@@ -672,6 +693,130 @@ const exchangeOf = (value) =>
               ? "S&P"
               : "NASDAQ";
 const latest = computed(() => rows.value.at(-1));
+const showPe = ref(true);
+const valuationView = computed(() => ["chart", "profit", "pe", "premium"].includes(view.value));
+const peSymbol = computed(() =>
+  valuationView.value && DIVIDEND_INDICES.includes(symbol.value) ? symbol.value : null,
+);
+const peEnabled = computed(() => Boolean(peSymbol.value && showPe.value));
+const peHistory = ref({});
+const peStatus = ref("");
+watch(
+  () => peSymbol.value ? `${peSymbol.value}:${latest.value?.date || ""}` : null,
+  async (key, _, onCleanup) => {
+    peHistory.value = {};
+    peStatus.value = "";
+    if (!key || !latest.value) return;
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    peStatus.value = "正在加载 PE…";
+    try {
+      const data = await fetchIndexPe(peSymbol.value);
+      if (stale) return;
+      peHistory.value = data;
+      peStatus.value = "";
+    } catch (err) {
+      if (!stale) peStatus.value = err.message;
+    }
+  },
+  { immediate: true },
+);
+const valuationSymbol = computed(() =>
+  valuationView.value && !isFund.value && !isTreasury(symbol.value) &&
+  !/(?:-USD|=[FX])$/.test(symbol.value) && !["GLD", "DX-Y.NYB"].includes(symbol.value)
+    ? symbol.value : null,
+);
+const valuation = ref(null);
+const annualEarnings = ref(null);
+const profitMessage = ref("");
+const earnings = computed(() => peSymbol.value
+  ? { kind: "csi", values: peHistory.value, source: "中证指数历史 PE" }
+  : annualEarnings.value);
+const profitHistory = computed(() => annualComparison(
+  earnings.value,
+  strategyRows.value, new Date().getFullYear(),
+));
+const latestProfit = computed(() => profitHistory.value.at(-1));
+const profitSource = computed(() => {
+  if (isIndex(symbol.value)) {
+    if (peStatus.value || profitMessage.value) return peStatus.value || profitMessage.value;
+    if (!latestProfit.value) return "暂无可匹配的年末收盘点位和历史市盈率，无法估算利润指数";
+    return `${earnings.value.source} · 年末点位 ÷ 同期 PE 估算，${profitHistory.value[0].year} 年 = 1`;
+  }
+  if (profitMessage.value) return profitMessage.value;
+  if (!latestProfit.value) return "暂无可匹配的年度盈利数据";
+  return `${earnings.value.source} · 财年净利润，${profitHistory.value[0].year} 年 = 1`;
+});
+watch(valuationSymbol, async (code, _, onCleanup) => {
+  annualEarnings.value = null;
+  profitMessage.value = "";
+  if (!code || DIVIDEND_INDICES.includes(code)) return;
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  profitMessage.value = "正在获取年度盈利数据…";
+  try {
+    const result = await fetchAnnualEarnings(code);
+    if (stale) return;
+    annualEarnings.value = result;
+    profitMessage.value = "";
+  } catch (err) {
+    if (!stale) profitMessage.value = err.message;
+  }
+}, { immediate: true });
+const valuationStatus = ref("");
+watch(
+  [valuationSymbol, () => latest.value?.date],
+  async ([code, date], _, onCleanup) => {
+    valuation.value = null;
+    valuationStatus.value = "";
+    if (!code || !date) return;
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    valuationStatus.value = "正在加载估值…";
+    try {
+      const data = await fetchValuation(code);
+      if (stale) return;
+      valuation.value = data;
+      valuationStatus.value = "";
+    } catch (err) {
+      if (!stale) valuationStatus.value = err.message;
+    }
+  },
+  { immediate: true },
+);
+const currentPe = computed(() => peSymbol.value
+  ? peHistory.value[latest.value?.date]?.pe
+  : valuation.value?.pe);
+const premium = computed(() => {
+  const rate = valuation.value?.yield10y;
+  return currentPe.value > 0 && Number.isFinite(rate) ? 100 / currentPe.value - rate : null;
+});
+const marketNames = { "united-states": "美国", "united-kingdom": "英国", japan: "日本", china: "中国", "south-korea": "韩国" };
+const bondHistory = ref(null);
+const bondStatus = ref("");
+watch(() => view.value === "premium" ? valuationSymbol.value : null, async (code, _, onCleanup) => {
+  bondHistory.value = null;
+  if (!code) return;
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  bondStatus.value = "正在获取历史国债收益率…";
+  try {
+    const data = await fetchBondHistory(code);
+    if (stale) return;
+    bondHistory.value = data;
+    bondStatus.value = "";
+  } catch (err) {
+    if (!stale) bondStatus.value = err.message;
+  }
+});
+const premiumHint = computed(() => {
+  if (valuationStatus.value) return valuationStatus.value;
+  if (!(currentPe.value > 0)) return "缺少正市盈率，无法计算风险溢价";
+  const { market, yield10y } = valuation.value || {};
+  return Number.isFinite(yield10y)
+    ? `1 / PE − ${marketNames[market]}10年期国债收益率 ${number(yield10y, 3)}%（Trading Economics）`
+    : "暂无对应市场10年期国债收益率";
+});
 const quote = computed(() => quotes.value[symbol.value]);
 const rising = computed(() => (quote.value?.change || 0) >= 0);
 const isCryptoSymbol = computed(() => symbol.value.endsWith("-USD"));
@@ -749,8 +894,9 @@ const bars = computed(() => {
       previous.high = Math.max(previous.high, row.high);
       previous.low = Math.min(previous.low, row.low);
       previous.close = row.close;
+      previous.endDate = row.date;
       previous.volume += row.volume;
-    } else grouped.set(key, { ...row, date: key });
+    } else grouped.set(key, { ...row, date: key, endDate: row.date });
   }
   return [...grouped.values()];
 });
@@ -877,6 +1023,34 @@ function storeQuote(value, data) {
   };
 }
 
+function dailyRows(response) {
+  const unique = new Map();
+  for (const row of response.data?.data || []) {
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
+      [row.open, row.high, row.low, row.close, row.volume].every(Number.isFinite)
+    ) unique.set(row.date, row);
+  }
+  return [...unique.values()].sort((left, right) => left.date.localeCompare(right.date));
+}
+
+function requestHistory(code, range, force) {
+  const key = `${code}:${range}`;
+  if (force) return fetchStockData(code, range, "1d", { forceRefresh: true });
+  if (!historyRequests.has(key)) {
+    const pending = fetchStockData(code, range, "1d", { forceRefresh: false })
+      .finally(() => historyRequests.delete(key));
+    historyRequests.set(key, pending);
+  }
+  return historyRequests.get(key);
+}
+
+function saveSnapshot(key, data) {
+  chartSnapshots.delete(key);
+  chartSnapshots.set(key, { ...data, savedAt: Date.now() });
+  if (chartSnapshots.size > 16) chartSnapshots.delete(chartSnapshots.keys().next().value);
+}
+
 function mergeRows(existing, incoming) {
   const merged = new Map(existing.map((row) => [row.date, row]));
   const firstDate = existing[0]?.date;
@@ -904,14 +1078,24 @@ async function load(background = false, force = false) {
   if (!background) loadReferenceRows(["^IRX"]);
   const current = ++requestId;
   const selected = symbol.value;
+  const range = period.value;
+  const key = `${selected}:${range}`;
   const preserving = background || (force && rows.value.length > 0);
+  const snapshot = !preserving && !force && chartSnapshots.get(key);
+  const preview = snapshot && Date.now() - snapshot.savedAt < MAX_CHECK_AGE_MS;
   if (!background) {
     loading.value = true;
     error.value = "";
     hovered.value = null;
     if (!preserving) {
-      rows.value = [];
-      dataMarketTime.value = "";
+      rows.value = preview ? snapshot.rows : [];
+      dataMarketTime.value = preview ? snapshot.marketTime : "";
+      updatedAt.value = preview ? snapshot.updatedAt : "";
+      if (preview) dataSource.value = snapshot.source;
+      if (strategySymbol !== selected) {
+        strategySymbol = "";
+        strategyRows.value = [];
+      }
       dataWarning.value = "";
       lastVerifiedAt = 0;
       consecutiveFailures = 0;
@@ -920,33 +1104,16 @@ async function load(background = false, force = false) {
   }
   try {
     const incremental = preserving && rows.value.length > 0;
-    const response = await fetchStockData(
-      selected,
-      incremental ? "5d" : period.value,
-      "1d",
-      { forceRefresh: force },
-    );
+    const response = await requestHistory(selected, incremental ? "5d" : range, force);
     if (current !== requestId || disposed) return;
-    const unique = new Map();
-    for (const row of response.data?.data || []) {
-      if (
-        /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
-        [row.open, row.high, row.low, row.close, row.volume].every(
-          Number.isFinite,
-        )
-      )
-        unique.set(row.date, row);
-    }
-    const data = [...unique.values()].sort((left, right) =>
-      left.date.localeCompare(right.date),
-    );
+    const data = dailyRows(response);
     if (!data.length) throw new Error("该标的暂无可用日线数据");
     const previous = rows.value.at(-1);
     const incoming = data.at(-1);
     const previousTime = Date.parse(dataMarketTime.value);
     const incomingTime = Date.parse(response.data?.market_time);
     if (
-      incremental &&
+      (incremental || preview) &&
       previous &&
       (incoming.date < previous.date ||
         (incoming.date === previous.date &&
@@ -973,28 +1140,23 @@ async function load(background = false, force = false) {
     if (strategySymbol !== selected) {
       strategySymbol = selected;
       strategyRows.value = [];
-      fetchStockData(selected, "max")
+      const historyKey = `${selected}:warmup`;
+      const cached = chartSnapshots.get(historyKey);
+      if (cached && Date.now() - cached.savedAt < 300000 &&
+          cached.rows.at(-1)?.date === incoming.date) {
+        strategyRows.value = mergeRows(cached.rows, rows.value);
+      } else if (range === "max" && !incremental) {
+        strategyRows.value = rows.value;
+      } else requestHistory(selected, "max", false)
         .then((response) => {
-          if (disposed || strategySymbol !== selected) return;
-          const uniqueRows = new Map();
-          for (const row of response.data?.data || []) {
-            if (
-              /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
-              [row.open, row.high, row.low, row.close, row.volume].every(
-                Number.isFinite,
-              )
-            )
-              uniqueRows.set(row.date, row);
-          }
-          const history = [...uniqueRows.values()].sort((left, right) =>
-            left.date.localeCompare(right.date),
-          );
-          strategyRows.value = mergeRows(
-            history,
-            symbol.value === selected ? rows.value : [],
-          );
+          if (disposed) return;
+          const history = dailyRows(response);
+          if (history.length && !response.data.is_stale && !response.data.is_fallback)
+            saveSnapshot(historyKey, { rows: history });
+          if (strategySymbol === selected && symbol.value === selected)
+            strategyRows.value = mergeRows(history, rows.value);
         })
-        .catch(() => {});
+        .catch((err) => console.warn("加载指标历史行情失败", selected, err));
     }
     updatedAt.value = new Date(response.timestamp).toLocaleTimeString("zh-CN", {
       hour12: false,
@@ -1014,12 +1176,16 @@ async function load(background = false, force = false) {
       return false;
     }
     lastVerifiedAt = Number.isFinite(checkedAt) ? checkedAt : Date.now();
+    saveSnapshot(key, {
+      rows: rows.value, marketTime: dataMarketTime.value,
+      source: dataSource.value, updatedAt: updatedAt.value,
+    });
     consecutiveFailures = 0;
     nextLiveRefreshAt = 0;
     return true;
   } catch (failure) {
     if (current === requestId && !disposed) {
-      if (preserving) recordRefreshFailure(failure.message);
+      if (preserving || preview) recordRefreshFailure(failure.message);
       else error.value = failure.message;
     }
     return false;
@@ -1429,6 +1595,12 @@ onUnmounted(() => {
           role="group"
           aria-label="指标"
         >
+          <div v-if="peSymbol" class="indicator-row">
+            <label class="indicator-option">
+              <input v-model="showPe" type="checkbox" /><Activity :size="15" />
+              PE 市盈率 · 十年分位
+            </label>
+          </div>
           <div class="indicator-row">
             <label class="indicator-option">
               <input v-model="showAverage" type="checkbox" /><TrendingUp
@@ -1565,6 +1737,36 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+      <button
+        v-if="valuationSymbol"
+        type="button"
+        class="tool-button"
+        aria-label="利润指数"
+        title="打开利润指数页面"
+        @click="view = 'profit'"
+      >
+        <Activity :size="17" /><span>利润指数</span>
+      </button>
+      <button
+        v-if="valuationSymbol"
+        type="button"
+        class="tool-button"
+        aria-label="市盈率"
+        title="打开市盈率页面"
+        @click="view = 'pe'"
+      >
+        <PieChart :size="17" /><span>市盈率</span>
+      </button>
+      <button
+        v-if="valuationSymbol"
+        type="button"
+        class="tool-button"
+        aria-label="风险溢价"
+        title="打开风险溢价页面"
+        @click="view = 'premium'"
+      >
+        <BarChart3 :size="17" /><span>风险溢价</span>
+      </button>
       <div class="toolbar-spacer"></div>
       <button
         class="icon-button"
@@ -1606,6 +1808,57 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <main v-if="view === 'profit'" class="profit-page" aria-label="利润指数">
+      <header>
+        <button type="button" class="tool-button" @click="view = 'chart'">← 返回行情</button>
+        <h1>{{ title }} · 利润指数</h1>
+        <strong v-if="latestProfit">
+          {{ latestProfit.year }} 年　{{ number(latestProfit.profit, 4) }}
+        </strong>
+      </header>
+      <ProfitChart
+        :periods="profitPeriods"
+        :rows="strategyRows.length ? strategyRows : rows"
+        :name="title"
+        :is-index="isIndex(symbol)"
+        :history="profitHistory"
+        :profit-source="latestProfit ? profitSource : error || (loading ? '正在加载行情…' : profitSource)"
+        :source="dataSource"
+      />
+      <section v-if="isIndex(symbol)" class="profit-method">
+        <h2>{{ title }} · 利润指数计算方法</h2>
+        <p><strong>年末隐含盈利 = 12 月最后交易日收盘点位 ÷ 同期市盈率（PE）</strong></p>
+        <p><strong>利润指数（估算）= 当年末隐含盈利 ÷ 基期年末隐含盈利</strong></p>
+        <p v-if="latestProfit">
+          {{ profitHistory[0].year }} 年为基期，设为 1。切换时间范围不改变基期。数据来源：{{ earnings.source }}。
+        </p>
+        <p>这是由价格与市盈率推算的盈利变化，不是成分公司净利润合计。仅使用已结束年度，中证指数匹配当日 PE，美股指数匹配跟踪 ETF 的 12 月 PE。数据缺失或 PE 非正的年份留空。</p>
+      </section>
+    </main>
+    <main v-if="view === 'pe'" class="profit-page" aria-label="市盈率">
+      <header>
+        <button type="button" class="tool-button" @click="view = 'chart'">← 返回行情</button>
+        <h1>{{ title }} · 市盈率</h1>
+      </header>
+      <PeHistoryChart
+        :name="title"
+        :is-index="isIndex(symbol)"
+        :rows="strategyRows"
+        :earnings="earnings"
+        :status="profitMessage || peStatus || '暂无可匹配的历史市盈率'"
+      />
+    </main>
+    <RiskPremiumPage
+      v-if="view === 'premium'"
+      :name="title"
+      :is-index="isIndex(symbol)"
+      :rows="strategyRows"
+      :earnings="earnings"
+      :bonds="bondHistory"
+      :bond-label="marketNames[bondHistory?.market]"
+      :status="profitMessage || peStatus || bondStatus"
+      @back="view = 'chart'"
+    />
     <PaperTrading
       v-if="view === 'paper'"
       :watchlist="watchlist"
@@ -1710,7 +1963,7 @@ onUnmounted(() => {
                     ? "指数 / 点"
                     : symbol.endsWith("-USD")
                       ? "加密货币 / USD"
-                      : `股票 / ${stockCurrency}`
+                      : `${isMetalFuture ? "期货" : "股票"} / ${priceUnit}`
                 }}
               </p>
             </div>
@@ -1792,6 +2045,9 @@ onUnmounted(() => {
               :show-crosshair="showCrosshair"
               :show-macd="showMacd"
               :macd="macd"
+              :show-pe="peEnabled"
+              :pe-history="peHistory"
+              :pe-status="peStatus"
               :show-rsi="showRsi"
               :show-kdj="showKdj"
               :show-dmi="showDmi"
@@ -1805,7 +2061,7 @@ onUnmounted(() => {
               @measure="measureResult = $event"
             />
             <div
-              v-if="loading || error || !bars.length"
+              v-if="error || !bars.length"
               class="chart-overlay"
               :role="error ? 'alert' : 'status'"
             >
@@ -1833,14 +2089,14 @@ onUnmounted(() => {
             <div
               v-if="showVolume && bars.length"
               class="volume-legend"
-              :style="legendOffset(18, showRsi, showKdj, showDmi)"
+              :style="legendOffset(18, showRsi, showKdj, showDmi, peEnabled)"
             >
               成交量 <b>{{ compact(activeBar?.volume) }}</b>
             </div>
             <div
               v-if="showMacd && bars.length && activeMacd"
               class="macd-legend"
-              :style="legendOffset(2, showRsi, showKdj, showDmi)"
+              :style="legendOffset(2, showRsi, showKdj, showDmi, peEnabled)"
             >
               MACD({{ indicatorParams.macd.join(",") }})
               <b>DIF {{ number(activeMacd.dif, 3) }}</b>
@@ -2104,6 +2360,18 @@ onUnmounted(() => {
                 <span>当日成交量</span
                 ><strong>{{ compact(latest?.volume) }}</strong>
               </div>
+              <div v-if="valuationSymbol" :title="peSymbol ? peStatus || '中证指数' : valuationStatus || 'Stock Analysis · 最新可用市盈率'">
+                <span>市盈率 PE{{ valuation?.proxy ? `（${valuation.proxy} 估算）` : "" }}</span>
+                <strong>{{ Number.isFinite(currentPe) ? `${number(currentPe)} 倍` : "—" }}</strong>
+              </div>
+              <div v-if="valuationSymbol" :title="premiumHint">
+                <span>风险溢价{{ valuation?.proxy ? "（估算）" : "" }}</span>
+                <strong>{{ signedPct(premium) }}</strong>
+              </div>
+              <div v-if="valuationSymbol" :title="profitSource">
+                <span>利润指数{{ isIndex(symbol) ? "估算" : "" }}{{ latestProfit ? `（${latestProfit.year} 年）` : "" }}</span>
+                <strong>{{ latestProfit ? number(latestProfit.profit, 4) : "—" }}</strong>
+              </div>
             </section>
             <section
               v-if="view === 'strategy' && strategyDescription"
@@ -2338,7 +2606,7 @@ onUnmounted(() => {
           <h2>{{ title }}</h2>
           <div class="details-price" :class="rising ? 'positive' : 'negative'">
             {{ price(latest?.close)
-            }}<small>{{ isFund ? "CNY" : isTreasury(symbol) ? "%" : isIndex(symbol) ? "点" : stockCurrency }}</small>
+            }}<small>{{ isFund ? "CNY" : isTreasury(symbol) ? "%" : isIndex(symbol) ? "点" : priceUnit }}</small>
           </div>
           <div class="details-change" :class="rising ? 'positive' : 'negative'">
             {{ priceChange
@@ -2389,7 +2657,7 @@ onUnmounted(() => {
         :title="dataWarning"
         role="status"
         >{{ sourceName }} <span>·</span>
-        {{ dataWarning ? "行情更新异常" : intervalName }}
+        {{ loading && latest ? "缓存行情 · 正在核验" : dataWarning ? "行情更新异常" : intervalName }}
         {{ interval !== "D" ? "（日线聚合）" : "" }}</span
       ><span class="status-right"
         >{{ latest ? `数据截至 ${latest.date}` : "等待数据"

@@ -26,6 +26,9 @@ const props = defineProps({
   theme: { type: String, default: DEFAULT_THEME },
   showMacd: Boolean,
   showRsi: Boolean,
+  showPe: Boolean,
+  peHistory: { type: Object, default: () => ({}) },
+  peStatus: String,
   showKdj: Boolean,
   showDmi: Boolean,
   rsiPeriod: { type: Number, default: 14 },
@@ -48,6 +51,10 @@ let macdHist;
 let macdDif;
 let macdDea;
 let rsiLine;
+let peLine;
+let percentileLine;
+let sellLine;
+let buyLine;
 let rsiUpper;
 let rsiLower;
 let kdjK;
@@ -91,6 +98,10 @@ const hoverIndex = computed(() =>
     : props.bars.findIndex((bar) => bar.date === hoverDate.value),
 );
 const activeRsi = computed(() => rsiValues.value[hoverIndex.value] ?? null);
+const peValues = computed(() =>
+  props.bars.map((bar) => props.peHistory[bar.endDate ?? bar.date]),
+);
+const activePe = computed(() => peValues.value[hoverIndex.value]);
 const activeKdj = computed(() => {
   const index = hoverIndex.value;
   const values = kdjValues.value;
@@ -113,6 +124,7 @@ const rsiLegendStyle = computed(() => legendStyle(bandOffsets().rsi));
 const dmiLegendStyle = computed(() => legendStyle(bandOffsets().dmi));
 const chartLabel = computed(() => {
   const extras = [
+    props.showPe && "PE市盈率及十年分位（80%卖出、20%买入）",
     props.showRsi && "RSI相对强弱指数",
     props.showKdj && "KDJ随机指标",
     props.showDmi && "DMI趋向指标",
@@ -122,15 +134,19 @@ const chartLabel = computed(() => {
     : "价格蜡烛线和成交量图";
 });
 
-// 底部指标区自下而上依次为 KDJ、RSI、DMI
+// 底部指标区自下而上依次为 KDJ、RSI、DMI、PE
+function lowerHeight() {
+  return oscillatorHeight(props.showRsi, props.showKdj, props.showDmi, props.showPe);
+}
 function bandOffsets() {
-  const band = oscillatorBand(props.showRsi, props.showKdj, props.showDmi);
+  const band = oscillatorBand(props.showRsi, props.showKdj, props.showDmi, props.showPe);
   const rsiOffset = props.showKdj ? band : 0;
   return {
     band,
     kdj: 0,
     rsi: rsiOffset,
     dmi: rsiOffset + (props.showRsi ? band : 0),
+    pe: Math.max(0, lowerHeight() - band),
   };
 }
 
@@ -138,7 +154,7 @@ function paneBottom() {
   const vol = props.showVolume;
   const macd = props.showMacd;
   const bottom = vol && macd ? 0.35 : vol ? 0.2 : macd ? 0.18 : 0.06;
-  return bottom + oscillatorHeight(props.showRsi, props.showKdj, props.showDmi);
+  return bottom + lowerHeight();
 }
 
 function colors() {
@@ -199,7 +215,7 @@ function candleOptions() {
 
 function applyScaleMargins() {
   if (!chart) return;
-  const lowerHeight = oscillatorHeight(props.showRsi, props.showKdj, props.showDmi);
+  const height = lowerHeight();
   const offsets = bandOffsets();
   const bandMargins = (offset) => ({
     top: 1 - offset - offsets.band + 0.02,
@@ -211,20 +227,33 @@ function applyScaleMargins() {
   chart.priceScale("volume").applyOptions({
     visible: props.showVolume,
     scaleMargins: {
-      top: (props.showMacd ? 0.68 : 0.86) - lowerHeight,
-      bottom: (props.showMacd ? 0.12 : 0) + lowerHeight,
+      top: (props.showMacd ? 0.68 : 0.86) - height,
+      bottom: (props.showMacd ? 0.12 : 0) + height,
     },
   });
   chart.priceScale("macd").applyOptions({
     visible: props.showMacd,
     scaleMargins: {
-      top: (props.showVolume ? 0.88 : 0.85) - lowerHeight,
-      bottom: lowerHeight,
+      top: (props.showVolume ? 0.88 : 0.85) - height,
+      bottom: height,
     },
   });
   rsiLine?.priceScale().applyOptions({ scaleMargins: bandMargins(offsets.rsi) });
   kdjK?.priceScale().applyOptions({ scaleMargins: bandMargins(offsets.kdj) });
   dmiAdx?.priceScale().applyOptions({ scaleMargins: bandMargins(offsets.dmi) });
+  for (const line of [peLine, percentileLine])
+    line?.priceScale().applyOptions({ scaleMargins: bandMargins(offsets.pe) });
+}
+
+function updatePe() {
+  if (!peLine) return;
+  for (const [line, field] of [[peLine, "pe"], [percentileLine, "percentile"]]) {
+    line.applyOptions({ visible: props.showPe });
+    line.setData(props.showPe ? props.bars.map(({ date: time }, index) => {
+      const value = peValues.value[index]?.[field];
+      return value == null ? { time } : { time, value };
+    }) : []);
+  }
 }
 
 function updateDmi() {
@@ -359,6 +388,7 @@ function update() {
   updateMacd();
   updateAverages();
   updateRsi();
+  updatePe();
   updateKdj();
   updateDmi();
   setMarkers();
@@ -575,6 +605,19 @@ onMounted(() => {
     lastValueVisible: false,
     crosshairMarkerVisible: false,
   });
+  const peOptions = { priceLineVisible: false, lastValueVisible: false, visible: props.showPe };
+  peLine = chart.addSeries(LineSeries, {
+    ...peOptions, priceScaleId: "pe", color: palette["chart-gold"], lineWidth: 1,
+  });
+  percentileLine = chart.addSeries(LineSeries, {
+    ...peOptions, priceScaleId: "pe-percentile", color: palette["chart-blue"], lineWidth: 2,
+    autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+  });
+  const threshold = (price, title, color) => percentileLine.createPriceLine({
+    price, title, color, lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: false,
+  });
+  sellLine = threshold(80, "80% 卖出", palette.red);
+  buyLine = threshold(20, "20% 买入", palette.green);
   rsiLine = chart.addSeries(LineSeries, {
     priceScaleId: "rsi",
     color: palette["chart-violet"],
@@ -733,6 +776,11 @@ onMounted(() => {
 });
 
 watch(() => props.bars, update);
+watch(() => props.peHistory, updatePe);
+watch(() => props.showPe, () => {
+  updatePe();
+  applyScaleMargins();
+});
 watch(() => props.macd, updateMacd);
 watch(() => props.rsiPeriod, updateRsi);
 watch(() => props.kdjParams, updateKdj, { deep: true });
@@ -759,6 +807,10 @@ watch(
     macdDif.applyOptions({ color: palette["chart-gold"] });
     macdDea.applyOptions({ color: palette["chart-blue"] });
     rsiLine.applyOptions({ color: palette["chart-violet"] });
+    peLine.applyOptions({ color: palette["chart-gold"] });
+    percentileLine.applyOptions({ color: palette["chart-blue"] });
+    sellLine.applyOptions({ color: palette.red });
+    buyLine.applyOptions({ color: palette.green });
     rsiUpper.applyOptions({ color: palette.red });
     rsiLower.applyOptions({ color: palette.green });
     kdjK.applyOptions({ color: palette["chart-gold"] });
@@ -865,6 +917,14 @@ defineExpose({
     :aria-label="chartLabel"
     role="img"
   ></div>
+  <div v-if="showPe" class="rsi-legend pe-legend" :style="legendStyle(bandOffsets().pe)" role="status">
+    <template v-if="activePe">
+      <strong>PE {{ number(activePe.pe) }} 倍</strong>
+      十年分位 {{ number(activePe.percentile) }}%
+      <em>80% 卖出</em> <i>20% 买入</i>
+    </template>
+    <template v-else>{{ peStatus || "该日暂无 PE 数据" }}</template>
+  </div>
   <div v-if="showRsi" class="rsi-legend" :style="rsiLegendStyle" role="status">
     RSI({{ rsiPeriod }}) <b>{{ number(activeRsi) }}</b>
     <span>超买 70 / 超卖 30</span>
@@ -911,6 +971,10 @@ defineExpose({
   font-size: 16px;
   font-weight: 700;
 }
+.pe-legend { color: var(--chart-blue); font-weight: 600; }
+.pe-legend strong { color: var(--chart-gold); margin-right: 6px; }
+.pe-legend em { color: var(--red); margin-left: 6px; font-style: normal; }
+.pe-legend i { color: var(--green); font-style: normal; }
 .rsi-legend span {
   margin-left: 8px;
   color: var(--muted);

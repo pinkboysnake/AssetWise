@@ -78,6 +78,18 @@ export async function fetchStocksList() {
   }
 }
 
+export const fetchBondHistory = (symbol) =>
+  request(`/api/stocks/${encodeURIComponent(symbol)}/bond-history`, { timeout: 45000 });
+
+export const fetchAnnualEarnings = (symbol) =>
+  request(`/api/stocks/${encodeURIComponent(symbol)}/earnings`);
+
+export const fetchValuation = (symbol) =>
+  request(`/api/stocks/${encodeURIComponent(symbol)}/valuation`);
+
+export const fetchIndexPe = (symbol) =>
+  request(`/api/stocks/${encodeURIComponent(symbol)}/pe`);
+
 export function fetchFundPerformance(symbol, range) {
   return request(`/api/stocks/${symbol}/performance?${new URLSearchParams(range)}`);
 }

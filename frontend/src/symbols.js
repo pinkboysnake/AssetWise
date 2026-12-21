@@ -19,6 +19,8 @@ const featuredStocks = {
   PLTR: "Palantir",
 };
 export const FEATURED_STOCKS = Object.keys(featuredStocks);
+const metalFutures = { "GC=F": "黄金期货", "SI=F": "白银期货" };
+export const METAL_FUTURES = Object.keys(metalFutures);
 
 export const SYMBOL_NAMES = {
   [FUND_SYMBOL]: "南方标普红利低波50ETF联接A",
@@ -47,6 +49,7 @@ export const SYMBOL_NAMES = {
   PEP: "百事",
   INTC: "英特尔",
   GLD: "黄金",
+  ...metalFutures,
   "CL=F": "WTI原油期货",
   "BTC-USD": "比特币",
   "ETH-USD": "以太坊",
@@ -59,6 +62,8 @@ export const SYMBOL_NAMES = {
 };
 
 const searchAliases = {
+  "GC=F": "Gold GC1!",
+  "SI=F": "Silver SI1!",
   "^IRX": "美债13周收益率 3个月美债 美国短期国债 T-Bill",
   TSLA: "Tesla",
   NVDA: "NVIDIA",
@@ -78,6 +83,7 @@ export const isValidSymbol = (value) =>
   value.length <= 16 && /^\^?[A-Z0-9][A-Z0-9.-]{0,14}(=[XF])?$/.test(value);
 
 const tradingViewSymbols = {
+  "GC=F": "COMEX:GC1!", "SI=F": "COMEX:SI1!",
   "000660.KS": "KRX:000660", CRCL: "NYSE:CRCL", ANT: "NASDAQ:ANT", SPCX: "NASDAQ:SPCX",
   "^NDX": "NASDAQ:NDX", "^IXIC": "NASDAQ:IXIC", "^GSPC": "SP:SPX",
   "^IRX": "TVC:US03MY", "^FVX": "TVC:US05Y", "^TNX": "TVC:US10Y",

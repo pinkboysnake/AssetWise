@@ -22,6 +22,9 @@ class MemoryCache:
             return None
         return entry["value"]
 
+    async def get_many(self, keys):
+        return [await self.get(key) for key in keys]
+
     async def set(self, key, value, ttl):
         self._store[key] = {"value": value, "expire": time.monotonic() + ttl}
         if len(self._store) > 4096:
@@ -105,6 +108,18 @@ class RedisCache:
             except Exception as exc:
                 await self._drop_client(exc, "读取")
         return await self._fallback.get(key)
+
+    async def get_many(self, keys):
+        if not keys:
+            return []
+        client = await self._ensure_client()
+        if client:
+            try:
+                values = await client.mget(keys)
+                return [json.loads(raw) if raw else None for raw in values]
+            except Exception as exc:
+                await self._drop_client(exc, "批量读取")
+        return await self._fallback.get_many(keys)
 
     async def set(self, key, value, ttl):
         client = await self._ensure_client()
