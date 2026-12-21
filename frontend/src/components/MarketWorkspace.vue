@@ -1812,14 +1812,11 @@ onUnmounted(() => {
       <header>
         <button type="button" class="tool-button" @click="view = 'chart'">← 返回行情</button>
         <h1>{{ title }} · 利润指数</h1>
-        <strong v-if="latestProfit">
-          {{ latestProfit.year }} 年　{{ number(latestProfit.profit, 4) }}
-        </strong>
+        <span v-if="latestProfit">最新年度 {{ latestProfit.year }} · {{ profitHistory.length }} 个有效年度</span>
       </header>
       <ProfitChart
         :periods="profitPeriods"
         :rows="strategyRows.length ? strategyRows : rows"
-        :name="title"
         :is-index="isIndex(symbol)"
         :history="profitHistory"
         :profit-source="latestProfit ? profitSource : error || (loading ? '正在加载行情…' : profitSource)"

@@ -75,14 +75,33 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .indicator-reset-button:hover:not(:disabled) { background: var(--accent-soft); }
 .indicator-reset-button:disabled { opacity: .45; cursor: default; }
 .toolbar-spacer { flex: 1; }
-.profit-page { flex: 1; min-height: 0; overflow: auto; padding: clamp(12px, 2vw, 32px); }
+.profit-page { flex: 1; min-height: 0; overflow: auto; padding: clamp(12px, 2vw, 32px); font-variant-numeric: tabular-nums; }
 .profit-page > header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
 .profit-page h1 { margin: 0; font-size: 18px; }
-.profit-page > header strong { margin-left: auto; font-size: 16px; }
-.profit-periods { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 12px; }
-.profit-periods button { padding: 7px 12px; border-radius: 5px; font-size: 14px; }
-.profit-periods button:hover { color: var(--accent); }
-.profit-periods span { margin-left: auto; color: var(--muted); font-size: 13px; }
+.profit-page > header span { margin-left: auto; color: var(--muted); }
+.valuation-metrics, .valuation-history { margin-top: 16px; padding: clamp(12px, 2vw, 24px); border-radius: 10px; }
+.valuation-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; align-items: center; background: #10324a; color: #c9dfea; font-size: 14px; }
+.valuation-metrics strong { display: block; margin-top: 4px; font-size: clamp(22px, 2vw, 32px); color: white; overflow-wrap: anywhere; }
+.valuation-metrics > :first-child strong { color: #66f1d7; }
+.valuation-history { background: white; color: #16364c; font-size: 13px; }
+.valuation-history > header, .valuation-reading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; }
+.valuation-history > header { justify-content: space-between; }
+.valuation-history h2 { font-size: 18px; }
+.valuation-reading { margin: 16px 0 8px; }
+.valuation-reading b { color: #007982; }
+.valuation-reading strong { color: #205fa5; }
+.valuation-history footer, .valuation-history > header span { color: #526779; }
+.valuation-history footer { margin-top: 12px; line-height: 1.6; }
+.profit-periods { display: grid; grid-template-columns: repeat(8, 1fr); border: 1px solid #cddde5; border-radius: 6px; overflow: hidden; }
+.profit-periods button { padding: 8px 10px; white-space: nowrap; }
+.profit-periods button:hover { background: #e5f6f7; }
+.profit-periods button[aria-pressed="true"] { background: #007e89; color: white; }
+@media (max-width: 780px) {
+  .valuation-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 8px; font-size: 12px; }
+  .profit-page > header span { margin-left: 0; }
+  .profit-periods { width: 100%; grid-template-columns: repeat(4, 1fr); }
+  .profit-periods button { padding: 8px 2px; }
+}
 .profit-page > p { padding: 15vh 0; text-align: center; color: var(--muted); }
 .profit-method { margin-top: 18px; padding: 16px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font-size: 14px; line-height: 1.7; }
 .profit-method h2 { margin: 0 0 10px; font-size: 16px; }

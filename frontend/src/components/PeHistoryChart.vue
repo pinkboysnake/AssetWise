@@ -17,21 +17,19 @@ const priceLabel = computed(() => props.isIndex ? "指数点位" : "股价");
 const frequency = computed(() => ({
   csi: "日度", pe: "月度 · ETF 代理估算", income: "财年末及最新 TTM",
 })[props.earnings?.kind]);
-const fields = computed(() => [
-  ["pe", "当前值"], ["rank", "分位点"], ["high", "危险值", "80%分位点"],
-  ["median", "中位数"], ["low", "机会值", "20%分位点"],
-  ["price", priceLabel.value],
-  ["max", "最大值"], ["average", "平均值"], ["min", "最小值"],
-  ["upper", "标准差 (+1)"], ["lower", "标准差 (−1)"], ["z", "Z 分数"],
-]);
+const fields = [
+  ["min", "最低市盈率"], ["average", "平均市盈率"], ["max", "最高市盈率"],
+  ["lower", "均值 − 1σ"], ["upper", "均值 + 1σ"], ["z", "当前 Z 分数"],
+];
 const guides = [
-  ["high", "危险值", "#a42b23"], ["median", "中位数", "#68777d"],
-  ["low", "机会值", "#15945a"], ["upper", "标准差 (+1)", "#b37923"],
+  ["low", "机会值 · 20%", "#128355"], ["median", "中位数", "#637481"],
+  ["high", "危险值 · 80%", "#be3838"], ["upper", "标准差 (+1)", "#986014"],
   ["average", "平均值", "#7456a5"], ["lower", "标准差 (−1)", "#437fa1"],
 ];
 const visible = ref(["high", "median", "low"]);
 const host = ref(null);
 const hovered = ref(null);
+const reading = computed(() => hovered.value || stats.value);
 let chart, area, line;
 let levels = [];
 
@@ -61,18 +59,18 @@ function draw(previousLength = 0) {
 onMounted(() => {
   chart = createChart(host.value, {
     autoSize: true,
-    layout: { textColor: "#475660", fontSize: 12 },
-    grid: { vertLines: { visible: false }, horzLines: { color: "#e3e7eb" } },
-    leftPriceScale: { visible: true, borderColor: "#cad3d9" },
-    rightPriceScale: { visible: true, borderColor: "#cad3d9" },
-    timeScale: { minBarSpacing: 0.01, borderColor: "#cad3d9" },
+    layout: { textColor: "#50677b", fontSize: 12 },
+    grid: { vertLines: { visible: false }, horzLines: { color: "#e8eef2" } },
+    leftPriceScale: { visible: true, borderVisible: false },
+    rightPriceScale: { borderVisible: false },
+    timeScale: { minBarSpacing: 0.01, borderColor: "#dbe4ea" },
   });
   area = chart.addSeries(AreaSeries, {
-    priceScaleId: "left", lineColor: "#55bdc1", topColor: "#64c8cddb",
-    bottomColor: "#64c8cd70", lineWidth: 2, priceLineVisible: false,
+    priceScaleId: "left", lineColor: "#089ca5", topColor: "#30b9c17a",
+    bottomColor: "#30b9c10a", lineWidth: 2, priceLineVisible: false,
   });
   line = chart.addSeries(LineSeries, {
-    priceScaleId: "right", color: "#1779a0", lineWidth: 2, priceLineVisible: false,
+    priceScaleId: "right", color: "#205fa5", lineWidth: 2, priceLineVisible: false,
   });
   chart.subscribeCrosshairMove(event => {
     hovered.value = event.logical == null ? null : points.value[event.logical];
@@ -85,58 +83,58 @@ onUnmounted(() => chart?.remove());
 </script>
 
 <template>
-  <section class="pe-panel" aria-label="历史市盈率">
-    <header>
-      <h2>{{ name }}历史市盈率</h2>
-      <span v-if="stats">{{ earnings.source }} · {{ frequency }} · {{ points.length }} 个有效样本</span>
+  <p v-if="!stats" role="status">{{ status || "暂无可匹配的历史市盈率" }}</p>
+  <section v-else class="valuation-metrics" aria-label="市盈率概览">
+    <div>最新市盈率{{ earnings.kind === "pe" ? "（估算）" : "" }}<strong>{{ number(stats.pe) }} 倍</strong></div>
+    <div>历史中位数<strong>{{ number(stats.median) }} 倍</strong></div>
+    <div>{{ priceLabel }}<strong>{{ number(stats.price) }}</strong></div>
+    <div>历史分位点<strong>{{ number(stats.rank) }}%</strong>
+      <div class="scale"><i :style="{ left: `${stats.rank}%` }"></i></div>
+    </div>
+  </section>
+  <section v-show="stats" class="valuation-history" aria-label="历史市盈率">
+    <header v-if="stats">
+      <h2>{{ name }} · 市盈率走势</h2>
+      <span>最新匹配日 {{ stats.date }} · {{ points.length }} 个有效样本</span>
     </header>
-    <p v-if="!stats" role="status">{{ earnings ? "暂无可匹配的历史市盈率" : status }}</p>
-    <div v-show="stats" class="comparison">
-      <dl v-if="stats">
-        <div v-for="[key, label, hint] in fields" :key="key" :class="{ divider: key === 'max' }">
-          <dt>{{ label }} <em v-if="hint">{{ hint }}</em></dt>
-          <dd>{{ number(stats[key]) }}{{ key === "rank" ? "%" : "" }}</dd>
+    <div v-if="stats" class="valuation-reading">
+      <time>{{ reading.date }}</time>
+      <b>市盈率（左轴） {{ number(reading.pe) }} 倍</b>
+      <strong>{{ priceLabel }}（右轴） {{ number(reading.price) }}</strong>
+    </div>
+    <div ref="host" class="chart"></div>
+    <template v-if="stats">
+      <div class="legend">
+        <label v-for="[key, text, color] in guides" :key="key" :style="{ color }">
+          <input v-model="visible" type="checkbox" :value="key" />{{ text }} <b>{{ number(stats[key]) }}</b>
+        </label>
+      </div>
+      <dl>
+        <div v-for="[key, label] in fields" :key="key">
+          <dt>{{ label }}</dt><dd>{{ number(stats[key]) }}{{ key === "z" ? "" : " 倍" }}</dd>
         </div>
       </dl>
-      <div class="plot">
-        <div ref="host" class="chart"></div>
-        <div v-if="stats" class="reading">
-          <span>{{ hovered ? "选中时点" : "当前时点" }}：{{ (hovered || stats).date }}</span>
-          <b>{{ number((hovered || stats).pe) }} 倍 PE</b>
-          <span>{{ priceLabel }}：{{ number((hovered || stats).price) }}</span>
-        </div>
-        <div class="legend">
-          <span class="area">市盈率（左轴）</span><span>{{ priceLabel }}（右轴）</span>
-          <label v-for="[key, text, color] in guides" :key="key" :style="{ color }">
-            <input v-model="visible" type="checkbox" :value="key" />{{ text }}
-          </label>
-        </div>
-      </div>
-    </div>
+      <footer>数据来源：{{ earnings.source }}（{{ frequency }}） · {{ points[0].date }} 至 {{ stats.date }}</footer>
+    </template>
+  </section>
+  <section v-if="stats" class="profit-method">
+    <h2>如何看市盈率？</h2>
+    <p>市盈率表示每一元盈利对应的价格。历史分位点是样本中市盈率不高于最新值的比例。</p>
+    <p>绿色表示低于历史 20% 分位，红色表示高于历史 80% 分位。统计仅使用匹配到价格的正市盈率，不随图表缩放变化。</p>
   </section>
 </template>
 
 <style scoped>
-.pe-panel { margin-top: 20px; padding: 20px; background: #fff; color: #273741; border-radius: 6px; }
-header, .reading, .legend { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
-header { justify-content: space-between; color: #526570; margin-bottom: 14px; }
-h2 { margin: 0; font-size: 19px; color: #28704c; }
-.comparison { display: grid; grid-template-columns: minmax(230px, 22%) minmax(0, 1fr); gap: 20px; }
-dl { margin: 0; font-size: 15px; font-variant-numeric: tabular-nums; }
-dl div { display: flex; align-items: baseline; justify-content: space-between; padding: 6px 0; }
-.divider { margin-top: 16px; padding-top: 14px; border-top: 1px solid #ccd6da; }
-dd { margin: 0; font-weight: 650; }
-em, b { font-style: normal; color: #be610a; }
-em { font-size: 12px; }
-.chart { height: clamp(300px, 42vh, 500px); }
-.reading { justify-content: flex-end; margin: 10px 0; font-size: 14px; }
-.legend { color: #1779a0; font-weight: 600; }
-.area { color: #117b80; }
+.scale { position: relative; margin-top: 8px; height: 6px; border-radius: 4px; background: linear-gradient(to right,#48d8a6 20%,#879eaf 20% 80%,#ff8282 80%); }
+.scale i { position: absolute; top: -4px; height: 14px; width: 3px; background: white; transform: translateX(-50%); }
+.chart { height: clamp(290px, 42vh, 540px); }
+.legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 18px; margin-top: 12px; }
+dl { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; padding: 16px 8px; background: #f3f7fa; text-align: center; }
+dt { color: #526779; }
+dd { margin: 4px 0 0; font-size: 16px; font-weight: 650; }
 label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 input { accent-color: currentColor; }
-@media (max-width: 800px) {
-  .pe-panel { padding: 12px; }
-  .comparison { grid-template-columns: minmax(0, 1fr); }
-  dl { font-size: 14px; }
+@media (max-width: 780px) {
+  dl { grid-template-columns: repeat(3, 1fr); font-size: 12px; }
 }
 </style>

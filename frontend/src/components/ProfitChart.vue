@@ -4,7 +4,6 @@ import { annualAxis, profitWindow } from "../profitIndex";
 import { number } from "../format";
 
 const props = defineProps({
-  name: String,
   isIndex: Boolean,
   history: Array,
   rows: Array,
@@ -13,7 +12,13 @@ const props = defineProps({
   source: String,
 });
 const selected = ref(null);
-const name = computed(() => props.name.replace(/指数$/, ""));
+const latest = computed(() => props.history.at(-1));
+const priceLabel = computed(() => props.isIndex ? "指数点位" : "股价");
+const growth = computed(() => {
+  const previous = props.history.at(-2);
+  if (!previous || previous.year !== latest.value.year - 1 || previous.profit <= 0) return null;
+  return (latest.value.profit / previous.profit - 1) * 100;
+});
 const period = ref("10y");
 const points = computed(() => profitWindow(props.history, props.rows, period.value));
 watch(points, () => { selected.value = null; });
@@ -33,36 +38,37 @@ function path(field, axis) {
     return `${command}${x(i)},${y(point[field], axis)}`;
   }).join(" ");
 }
-const active = computed(() => points.value[selected.value]);
+const active = computed(() => points.value[selected.value] ?? points.value.at(-1));
 </script>
 
 <template>
-  <div class="profit-periods" role="group" aria-label="利润指数时间范围">
-    <button v-for="item in periods" :key="item.value" type="button"
-            :class="{ selected: period === item.value }" :aria-pressed="period === item.value"
-            @click="period = item.value">{{ item.label }}</button>
-    <span v-if="daily">
-      {{ points[0].date }} 至 {{ points.at(-1).date }} · 日收盘价
-      <template v-if="history.length">，虚线为 {{ points[0].year }} 年利润指数参考值，非月度利润</template>
-    </span>
-    <span v-else-if="points.length">
-      {{ points[0].year }} 至 {{ points.at(-1).year }} 年
-      <template v-if="history.length && points[0].year < history[0].year"> · 利润指数从 {{ history[0].year }} 年开始，之前留空</template>
-    </span>
-  </div>
-  <div v-if="!history.length" class="profit-status" role="status">{{ profitSource }}</div>
-  <p v-if="points.length < 2" role="status">所选区间缺少日收盘行情</p>
-  <figure v-else :key="period" class="profit-chart">
-    <figcaption>
-      <span v-if="prices.length" class="price">{{ name }}{{ isIndex ? "指数点位" : "股价" }}</span>
-      <span v-if="history.length" class="profit">{{ name }}利润指数{{ isIndex ? "（估算）" : "" }}{{ daily ? `（${points[0].year} 年参考线）` : "" }}</span>
-    </figcaption>
-    <div v-if="points.length > 1" class="plot">
+  <section v-if="latest" class="valuation-metrics" aria-label="利润指数概览">
+    <div>利润指数{{ isIndex ? "（估算）" : "" }}<strong>{{ number(latest.profit, 4) }}</strong></div>
+    <div>{{ latest.year }} 年同比<strong>{{ growth > 0 ? "+" : "" }}{{ number(growth) }}{{ growth == null ? "" : "%" }}</strong></div>
+    <div>年末{{ priceLabel }}<strong>{{ number(latest.price) }}</strong></div>
+    <div>基期 · 指数为 1<strong>{{ history[0].year }} 年</strong></div>
+  </section>
+  <section class="valuation-history profit-chart">
+    <header>
+      <h2>利润指数与{{ priceLabel }}走势</h2>
+      <div class="profit-periods" role="group" aria-label="利润指数时间范围">
+        <button v-for="item in periods" :key="item.value" type="button"
+                :aria-pressed="period === item.value" @click="period = item.value">{{ item.label }}</button>
+      </div>
+    </header>
+    <p v-if="!history.length" role="status">{{ profitSource }}</p>
+    <p v-if="points.length < 2" role="status">所选区间缺少日收盘行情</p>
+    <div v-else class="valuation-reading">
+      <time>{{ active.date || `${active.year} 年末` }}</time>
+      <strong v-if="prices.length">{{ priceLabel }}（左轴） {{ number(active.price) }}</strong>
+      <b v-if="latest">{{ daily ? `${latest.year} 年参考值` : "利润指数" }}（右轴） {{ number(active.profit, 4) }}</b>
+    </div>
+    <div v-if="points.length > 1" :key="period" class="plot">
       <svg :viewBox="`0 0 ${width + 160} 346`" :style="{ minWidth: `${(width + 160) * 0.58}px` }"
-           role="img" :aria-label="`${name}${daily ? '日收盘价' : '年末收盘价'}（左轴）${history.length ? '与利润指数（右轴）' : ''}`"
+           role="img" :aria-label="`${priceLabel}${daily ? '日收盘价' : '年末收盘价'}（左轴）${history.length ? '与利润指数（右轴）' : ''}`"
            @pointerleave="selected = null">
         <g v-for="i in 7" :key="i" :transform="`translate(0 ${258 - (i - 1) * 40})`">
-          <line x1="94" :x2="94 + width" stroke="#ffffff99" />
+          <line x1="94" :x2="94 + width" stroke="#e2eaf0" />
           <text v-if="prices.length" x="80" y="6" text-anchor="end">{{ tick(left, i - 1) }}</text>
           <text v-if="history.length" :x="108 + width" y="6">{{ tick(right, i - 1) }}</text>
         </g>
@@ -70,10 +76,10 @@ const active = computed(() => points.value[selected.value]);
         <path :d="path('price', left)" class="price" />
         <g v-for="(p, i) in points" :key="p.date || p.year" :transform="`translate(${x(i)} 0)`">
           <template v-if="!daily || i === points.length - 1 || (i % Math.ceil(points.length / 12) === 0 && i < points.length - 2)">
-            <line y1="258" y2="264" stroke="white" />
-            <text transform="translate(5 272) rotate(-90)" text-anchor="end">{{ daily ? p.date.slice(5) : `${p.year}/12` }}</text>
+            <line y1="258" y2="264" stroke="#b8cbd6" />
+            <text transform="translate(0 280) rotate(-40)" text-anchor="end">{{ daily ? p.date.slice(5) : p.year }}</text>
           </template>
-          <line v-if="active === p" y1="18" y2="258" stroke="#fff9" stroke-dasharray="4" />
+          <line v-if="selected === i" y1="18" y2="258" stroke="#748c9d" stroke-dasharray="4" />
           <circle v-if="p.price != null" :cy="y(p.price, left)" :r="active === p ? 5 : 2" class="price" />
           <circle v-if="!daily && p.profit != null" :cy="y(p.profit, right)" :r="active === p ? 5 : 1.5" class="profit" />
           <rect :x="-width / (points.length - 1) / 2" :width="width / (points.length - 1)"
@@ -81,30 +87,27 @@ const active = computed(() => points.value[selected.value]);
         </g>
       </svg>
     </div>
-    <footer>
-      <template v-if="active">{{ active.date || `${active.year}/12` }}　收盘：{{ number(active.price) }}
-        <template v-if="history.length">　{{ daily ? `${active.year} 年参考值` : "利润指数" }}：{{ number(active.profit, 4) }}</template>
-      </template>
-      <template v-else>数据来源：{{ source }}（{{ daily ? "日收盘" : "年末收盘" }}）<template v-if="history.length">　利润指数：{{ profitSource }}</template></template>
-      <span v-if="prices.length < points.length">　缺少 12 月行情的年份不绘制价格</span>
+    <footer v-if="points.length > 1">
+      <div v-if="daily">
+        {{ points[0].date }} 至 {{ points.at(-1).date }} · 日收盘价
+        <template v-if="latest">，虚线为 {{ latest.year }} 年利润指数参考值，非月度利润</template>
+      </div>
+      <div v-else>
+        {{ points[0].year }} 至 {{ points.at(-1).year }} 年
+        <template v-if="latest && points[0].year < history[0].year"> · 利润指数从 {{ history[0].year }} 年开始，之前留空</template>
+        <span v-if="prices.length < points.length"> · 缺少 12 月行情的年份不绘制价格</span>
+      </div>
+      数据来源：{{ source }}<template v-if="latest"> · 利润指数：{{ profitSource }}</template>
     </footer>
-  </figure>
+  </section>
 </template>
 
 <style scoped>
-.profit-status { margin-bottom: 12px; font-size: 14px; color: var(--muted); }
-.profit-chart {
-  margin: 0; padding: 14px 12px 10px; color: #fafafa; background-color: #3e3e3e;
-  background-image: linear-gradient(#ffffff08 1px, transparent 1px), linear-gradient(90deg, #ffffff08 1px, transparent 1px);
-  background-size: 36px 36px;
-}
-figcaption { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 26px; font-weight: bold; font-size: clamp(14px, 1.5vw, 21px); }
-figcaption span::before { content: ""; display: inline-block; width: 24px; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
-.price { color: #ff3535; }
-.profit { color: #a3d965; }
+[role="status"] { padding-top: 14px; color: #526779; }
+.price { color: #205fa5; }
+.profit { color: #089ca5; }
 .plot { overflow-x: auto; }
-svg { display: block; width: 100%; max-height: 68vh; font: 17px sans-serif; fill: #fafafa; }
+svg { display: block; width: 100%; max-height: 54vh; font: 14px sans-serif; fill: #50677b; }
 path { stroke: currentColor; stroke-width: 2.5; stroke-linejoin: round; fill: none; }
 circle { fill: currentColor; }
-footer { color: #ffa456; font-size: 13px; font-style: italic; padding: 4px 2% 0; }
 </style>
