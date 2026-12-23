@@ -1,7 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { annualAxis, annualComparison, profitWindow } from "../src/profitIndex.js";
+import { annualAxis, annualComparison, profitCursorPoint, profitWindow } from "../src/profitIndex.js";
 import { peObservations, peStatistics, riskObservations } from "../src/peAnalysis.js";
+
+test("profit cursor follows calendar dates between samples without snapping", () => {
+  const years = [{ year: 2023, closeDate: "2023-12-29", profit: 1 }, { year: 2024, profit: 2 }];
+  assert.deepEqual(profitCursorPoint(years, 0.5), {
+    date: "2024-06-30", profit: 1.5, price: null, interpolated: true,
+  });
+  assert.equal(profitCursorPoint(years, 1), years[1]);
+  const days = [{ date: "2025-01-03" }, { date: "2025-01-06" }];
+  assert.equal(profitCursorPoint(days, 0.5).date, "2025-01-04");
+});
 
 test("profit year ranges include the starting point without rebasing or inventing history", () => {
   const history = Array.from({ length: 25 }, (_, i) => ({ year: 2001 + i, profit: i + 1 }));
@@ -15,6 +25,7 @@ test("price chart stays available while profit reports are pending or missing", 
   const rows = [{ date: `${year - 1}-12-29`, close: 100 }, { date: `${year}-12-30`, close: 110 }];
   const annual = profitWindow([], rows, "1y");
   assert.deepEqual(annual.map(p => p.price), [100, 110]);
+  assert.deepEqual(annual.map(p => p.closeDate), rows.map(row => row.date));
   assert.ok(annual.every(p => p.profit === null));
   const recent = [{ date: "2025-03-20", close: 101 }, { date: "2025-03-21", close: 103 }];
   for (const period of ["10y", "1mo", "3mo"]) {
@@ -106,7 +117,9 @@ test("annual chart aligns the final December close to each completed profit year
     { date: "2022-12-30", close: 5300 }, { date: "2022-12-29", close: 5000 },
     { date: "2023-11-30", close: 4500 }, { date: "2024-12-31", close: 4000 },
   ];
-  assert.deepEqual(annualComparison(points, rows, 2025), [
+  const history = annualComparison(points, rows, 2025);
+  assert.deepEqual(profitWindow(history, rows, "2y").map(p => p.closeDate), ["2022-12-30", undefined, "2024-12-31"]);
+  assert.deepEqual(history, [
     { year: 2022, price: 5300, profit: 1 },
     { year: 2023, price: null, profit: 1.2 },
     { year: 2024, price: 4000, profit: 1.08 },

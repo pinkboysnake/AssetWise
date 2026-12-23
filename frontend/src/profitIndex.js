@@ -1,5 +1,21 @@
 import { shiftMonthsISO } from "./fedImpact.js";
 
+export function profitCursorPoint(points, position) {
+  const index = Math.floor(position);
+  const start = points[index];
+  const end = points[index + 1];
+  const fraction = position - index;
+  if (!fraction || !end) return start;
+  const interpolate = (a, b) => a == null || b == null ? null : a + (b - a) * fraction;
+  const timestamp = point => Date.parse(point.date || point.closeDate || `${point.year}-12-31`);
+  return {
+    date: new Date(interpolate(timestamp(start), timestamp(end))).toISOString().slice(0, 10),
+    price: interpolate(start.price, end.price),
+    profit: interpolate(start.profit, end.profit),
+    interpolated: true,
+  };
+}
+
 export function profitWindow(history, rows, period) {
   const latest = history.at(-1);
   const length = parseInt(period, 10);
@@ -9,7 +25,9 @@ export function profitWindow(history, rows, period) {
     const end = latest?.year ?? new Date().getFullYear() - 1;
     const annual = Array.from({ length: length + 1 }, (_, i) => {
       const year = end - length + i;
-      return byYear.get(year) ?? { year, price: closes.get(year)?.close ?? null, profit: null };
+      const close = closes.get(year);
+      const point = byYear.get(year) ?? { year, price: close?.close ?? null, profit: null };
+      return close && point.price != null ? { ...point, closeDate: close.date } : point;
     });
     if (latest || annual.filter(point => point.price != null).length >= 2) return annual;
   }
