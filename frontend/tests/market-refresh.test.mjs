@@ -483,11 +483,11 @@ test("strategy markers stay on the strategy page and follow range or interval ch
   );
   assert.match(
     template,
-    /v-if="!fundChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+class="intervals"/,
+    /v-if="!fundPerformanceChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+class="intervals"/,
   );
   assert.match(
     template,
-    /v-if="!fundChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+ref="indicatorMenu"/,
+    /v-if="!fundPerformanceChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+ref="indicatorMenu"/,
   );
   assert.match(
     template,
@@ -1579,7 +1579,7 @@ test("chart and strategy share the monthly range controls", () => {
   );
   assert.match(
     descriptor.template.content,
-    /v-if="!fundChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+class="range-options"/,
+    /v-if="!fundPerformanceChart && \(view === 'chart' \|\| view === 'strategy'\)"\s+class="range-options"/,
   );
 });
 

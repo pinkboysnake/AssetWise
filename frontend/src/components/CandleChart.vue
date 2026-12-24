@@ -19,6 +19,7 @@ const props = defineProps({
   navLine: Boolean,
   bars: { type: Array, default: () => [] },
   interval: { type: String, default: "D" },
+  pricePrecision: { type: Number, default: 2 },
   showVolume: Boolean,
   showAverage: Boolean,
   averagePeriods: { type: Array, default: () => [20] },
@@ -123,15 +124,14 @@ const legendStyle = (offset) =>
 const rsiLegendStyle = computed(() => legendStyle(bandOffsets().rsi));
 const dmiLegendStyle = computed(() => legendStyle(bandOffsets().dmi));
 const chartLabel = computed(() => {
-  const extras = [
+  return [
+    props.navLine ? "单位净值走势" : "价格蜡烛线",
+    props.showVolume && "成交量",
     props.showPe && "PE市盈率及十年分位（80%卖出、20%买入）",
     props.showRsi && "RSI相对强弱指数",
     props.showKdj && "KDJ随机指标",
     props.showDmi && "DMI趋向指标",
-  ].filter(Boolean);
-  return extras.length
-    ? `价格蜡烛线、成交量和${extras.join("、")}图`
-    : "价格蜡烛线和成交量图";
+  ].filter(Boolean).join("、") + "图";
 });
 
 // 底部指标区自下而上依次为 KDJ、RSI、DMI、PE
@@ -210,6 +210,7 @@ function candleOptions() {
     borderVisible: false,
     wickUpColor: palette.green,
     wickDownColor: palette.red,
+    priceFormat: { type: "price", precision: props.pricePrecision, minMove: 10 ** -props.pricePrecision },
   };
 }
 
@@ -776,6 +777,9 @@ onMounted(() => {
 });
 
 watch(() => props.bars, update);
+watch(() => props.pricePrecision, () => {
+  if (candles && !props.navLine) candles.applyOptions(candleOptions());
+});
 watch(() => props.peHistory, updatePe);
 watch(() => props.showPe, () => {
   updatePe();

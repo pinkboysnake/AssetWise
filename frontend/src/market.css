@@ -134,6 +134,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .chart-surface { flex: 1; min-height: 200px; display: flex; flex-direction: column; }
 .ohlc-strip { padding: 4px 24px 6px; min-height: 26px; display: flex; flex-wrap: wrap; gap: 13px; color: var(--muted); font: 10px 'IBM Plex Mono', 'Noto Sans SC', monospace; }
 .ohlc-strip b { font-weight: 400; }
+.fund-nav-note { margin: 0; min-height: 0; }
 .bar-date { color: var(--text); }
 .average-label { display: inline-flex; align-items: baseline; gap: 4px; }
 .average-label b { margin: 0; color: inherit; }
